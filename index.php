@@ -9,6 +9,13 @@
 
 $uri = urldecode(parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH));
 
+// Block direct access to sensitive files and directories
+if (preg_match('/\.(env|sql|md|log|json|lock|git|bak)|^\/(app|database|tests|\.git)/i', $uri)) {
+    http_response_code(403);
+    echo '403 Forbidden - Direct access to internal application resources is strictly denied.';
+    exit;
+}
+
 // Serve static assets from public/ if requested directly
 if ($uri !== '/' && $uri !== '/index.php') {
     $staticFile = __DIR__ . '/public' . $uri;

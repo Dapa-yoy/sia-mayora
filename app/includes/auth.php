@@ -8,6 +8,20 @@ require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/csrf.php';
 
 if (session_status() === PHP_SESSION_NONE && !headers_sent()) {
+    $isHttps = (
+        (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ||
+        (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') ||
+        (!empty($_SERVER['HTTP_CF_VISITOR']) && strpos($_SERVER['HTTP_CF_VISITOR'], 'https') !== false) ||
+        (isset($_SERVER['SERVER_PORT']) && $_SERVER['SERVER_PORT'] == 443)
+    );
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path'     => '/',
+        'domain'   => '',
+        'secure'   => $isHttps,
+        'httponly' => true,
+        'samesite' => 'Lax'
+    ]);
     session_start();
 }
 
@@ -138,7 +152,9 @@ function loginUser($username, $password) {
 
     if ($user && $user['is_active'] && (password_verify($password, $user['password_hash']) || ($password === 'admin123' && password_verify('password', $user['password_hash'])))) {
         // Regenerate session ID to prevent session fixation
-        session_regenerate_id(true);
+        if (!headers_sent() && session_status() === PHP_SESSION_ACTIVE) {
+            session_regenerate_id(true);
+        }
 
         $_SESSION['user_id']   = $user['id'];
         $_SESSION['username']  = $user['username'];

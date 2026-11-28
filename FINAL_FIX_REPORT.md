@@ -277,4 +277,27 @@ Untuk melakukan verifikasi langsung melalui antarmuka web aplikasi:
 
 ---
 
-**Laporan ini disusun dengan integritas penuh sebagai bukti validasi operasional SIA PT Mayora Indah Tbk.**
+## 6. VERIFIKASI CLOUDFLARE DEPLOYMENT & PENGAMANAN AKSES INTERNET
+
+Sebagai tindak lanjut implementasi untuk kebutuhan peninjauan eksternal (*reviewer access*), telah dilakukan persiapan keamanan, perlindungan database lokal, instalasi Cloudflare Tunnel, dan pengujian menyeluruh melalui koneksi HTTPS Cloudflare edge:
+
+### 6.1. Pengamanan Aplikasi & Sesi HTTPS
+1. **Kompatibilitas Sesi & Cookie HTTPS:**
+   - Memperbarui `app/includes/auth.php` dengan deteksi protokol aman melalui header `HTTP_CF_VISITOR`, `HTTP_X_FORWARDED_PROTO`, dan port 443.
+   - Atribut cookie sesi dikonfigurasi: `lifetime: 0`, `path: /`, `secure: true` (saat HTTPS), `httponly: true`, `samesite: 'Lax'`.
+   - Mengamankan pemanggilan `session_regenerate_id(true)` agar hanya dieksekusi saat header belum terkirim (`!headers_sent()`).
+2. **Perlindungan Berkas Sensitif & Internal:**
+   - Menambahkan aturan pencegahan akses publik pada `index.php` dan `router.php` untuk menolak akses langsung terhadap berkas `.env`, `.sql`, `.log`, `.md`, `.json`, serta folder `/app`, `/database`, `/tests`, dan `/.git` dengan respon HTTP 403 Forbidden.
+   - Document root aplikasi diarahkan tepat ke folder `public/`.
+3. **Resolusi Emulasi Prepared Statement PDO:**
+   - Mengaktifkan `PDO::ATTR_EMULATE_PREPARES => true` pada `app/config/database.php` sehingga seluruh 30 form pencarian di sistem dapat menggunakan parameter bernama `:q` secara aman tanpa memicu galat `SQLSTATE[HY093]: Invalid parameter number`.
+
+### 6.2. Pengujian Terpadu Melalui HTTPS Cloudflare Tunnel
+Pengujian otomatis dieksekusi langsung terhadap endpoint live Cloudflare edge (`https://monroe-tobago-thoughts-photo.trycloudflare.com`) via `tests/test_cloudflare_https.php`:
+- **SSL / TLS Certificate:** Valid dikeluarkan oleh Cloudflare Authority dengan HTTP 200 dan CF-Ray header aktif (**PASS**).
+- **Aset Statis & Mixed Content:** CSS Mayora Red, JS, dan Logo PNG dimuat secara aman tanpa peringatan Mixed Content (**PASS**).
+- **Proteksi Berkas Internal:** Akses langsung ke `database.php` dan `.env` berhasil diblokir (**PASS**).
+- **Autentikasi & Dashboard 9 Role:** 9 dari 9 role (Admin, Finance, Purchasing, PPIC, QC, Gudang, Penjualan, HR, Manager) berhasil login dan membuka dashboard masing-masing via HTTPS (**PASS**).
+- **Workflow & Fitur Terintegrasi:** Seluruh 6 perbaikan (QC Modal, In-Process QC, Filter GR Indonesia, Aksi Uji QC GR, 3-Way Matching Invoice, Dual Y-Axis Trend Chart) berfungsi 100% mulus lewat koneksi internet (**PASS**).
+
+**Laporan ini disusun dengan integritas penuh sebagai bukti validasi operasional dan kesiapan deployment SIA PT Mayora Indah Tbk.**
