@@ -223,18 +223,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if ($totalDiscrepancyValue > 0) {
                 // Tentukan akun persediaan berdasarkan tipe item
-                $invAccCode = '1-1310'; // Default Bahan Baku
+                $invAccCode = ['1310', '1-1310', '1300']; // Default Bahan Baku
                 if ($itemInfo['item_type'] === 'barang_jadi') {
-                    $invAccCode = '1-1330'; // Barang Jadi
+                    $invAccCode = ['1340', '1-1330', '1300']; // Barang Jadi
                 } elseif ($itemInfo['item_type'] === 'wip') {
-                    $invAccCode = '1-1320'; // WIP
+                    $invAccCode = ['1330', '1-1320', '1300']; // WIP
                 } elseif ($itemInfo['item_type'] === 'packaging') {
-                    $invAccCode = '1-1340'; // Bahan Kemas
+                    $invAccCode = ['1320', '1-1340', '1300']; // Bahan Kemas
                 }
 
-                $invAccId = JournalService::getAccountIdByCode($invAccCode, $db) ?: JournalService::getAccountIdByCode('1-1300', $db);
+                $invAccId = JournalService::requireAccountIdByCode($invAccCode, $db);
                 // Akun Beban / Selisih Persediaan (BOP - Pemakaian Bahan / Biaya Selisih)
-                $adjAccId = JournalService::getAccountIdByCode('5-3100', $db) ?: JournalService::getAccountIdByCode('5-1000', $db);
+                $adjAccId = JournalService::requireAccountIdByCode(['5400', '5-3100', '5200', '5-1000'], $db);
 
                 if ($invAccId && $adjAccId) {
                     $journalLines = [];

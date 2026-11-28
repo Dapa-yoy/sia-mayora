@@ -60,7 +60,216 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
 
     try {
-        if ($action === 'cancel_gr') {
+        if ($action === 'qc_decision') {
+            if (!in_array($gr['status'], ['inspecting', 'draft'])) {
+                throw new Exception("Inspeksi QC hanya dapat dilakukan pada Penerimaan Barang berstatus 'Inspeksi QC' atau 'Draf'. Status saat ini: {$gr['status']}.");
+            }
+            if (!in_array($user['role_code'] ?? '', ['admin', 'qc', 'manager'])) {
+                throw new Exception('Anda tidak memiliki wewenang untuk mencatat keputusan pengujian mutu QC bahan datang.');
+            }
+
+            $decision    = trim($_POST['decision'] ?? 'accepted'); // accepted, partially_accepted, rejected
+            $inspDate    = trim($_POST['inspection_date'] ?? date('Y-m-d'));
+            $parameters  = trim($_POST['parameters'] ?? 'Uji kadar air, organoleptik, dan kontaminasi bahan baku');
+            $findings    = trim($_POST['findings'] ?? 'Lolos uji spesifikasi bahan baku Mayora');
+            $notes       = trim($_POST['notes'] ?? '');
+            $postedItems = $_POST['items'] ?? [];
+
+            $db->beginTransaction();
+
+            $totalAccepted = 0;
+            $totalRejected = 0;
+            $totalReceived = 0;
+
+            foreach ($items as $it) {
+                $p = $postedItems[$it['id']] ?? [];
+                $acc = isset($p['qty_accepted']) ? parseDecimal($p['qty_accepted']) : (float)$it['qty_received'];
+                $rej = isset($p['qty_rejected']) ? parseDecimal($p['qty_rejected']) : 0.0;
+                $itemNotes = trim($p['notes'] ?? $it['notes'] ?? '');
+
+                if ($acc < 0 || $rej < 0) {
+                    throw new Exception("Kuantitas yang diterima atau ditolak tidak boleh bernilai negatif pada item: {$it['item_name']}.");
+                }
+                if ($acc + $rej > (float)$it['qty_received'] + 0.001) {
+                    throw new Exception("Total kuantitas diterima + ditolak (" . ($acc + $rej) . ") melebihi kuantitas yang datang (" . (float)$it['qty_received'] . ") pada item: {$it['item_name']}.");
+                }
+
+                $totalAccepted += $acc;
+                $totalRejected += $rej;
+                $totalReceived += (float)$it['qty_received'];
+            }
+
+            // Tentukan status GR baru berdasarkan kuantitas & pilihan
+            if ($totalAccepted <= 0.0001 && $totalRejected > 0) {
+                $newGrStatus = 'rejected';
+                $qcResult    = 'fail';
+            } elseif ($totalRejected > 0 && $totalAccepted > 0) {
+                $newGrStatus = 'partially_accepted';
+                $qcResult    = 'conditional';
+            } else {
+                $newGrStatus = ($decision === 'rejected') ? 'rejected' : 'accepted';
+                $qcResult    = ($newGrStatus === 'rejected') ? 'fail' : 'pass';
+            }
+
+            // Catat atau perbarui dokumen qc_inspections
+            $stmtExistingQc = $db->prepare("SELECT id, inspection_number FROM qc_inspections WHERE ref_type = 'goods_receipt' AND ref_id = :grid");
+            $stmtExistingQc->execute([':grid' => $grId]);
+            $existingQc = $stmtExistingQc->fetch();
+
+            if ($existingQc) {
+                $qcId = $existingQc['id'];
+                $inspNumber = $existingQc['inspection_number'];
+                $db->prepare("
+                    UPDATE qc_inspections 
+                    SET parameters = :params, result = :res, findings = :find, notes = :notes,
+                        inspection_date = :idate, inspector_id = :ins_id,
+                        updated_at = NOW(), updated_by = :uid
+                    WHERE id = :id
+                ")->execute([
+                    ':params' => $parameters,
+                    ':res'    => $qcResult,
+                    ':find'   => $findings,
+                    ':notes'  => $notes,
+                    ':idate'  => $inspDate,
+                    ':ins_id' => $user['id'],
+                    ':uid'    => $user['id'],
+                    ':id'     => $qcId,
+                ]);
+            } else {
+                $inspNumber = generateDocNumber('QC-IN', 'qc_inspections', 'inspection_number');
+                $stmtNewQc = $db->prepare("
+                    INSERT INTO qc_inspections 
+                    (inspection_number, ref_type, ref_id, inspection_date, inspector_id, parameters, result, findings, notes, created_by, created_at)
+                    VALUES 
+                    (:inum, 'goods_receipt', :grid, :idate, :ins_id, :params, :res, :find, :notes, :uid, NOW())
+                ");
+                $stmtNewQc->execute([
+                    ':inum'   => $inspNumber,
+                    ':grid'   => $grId,
+                    ':idate'  => $inspDate,
+                    ':ins_id' => $user['id'],
+                    ':params' => $parameters,
+                    ':res'    => $qcResult,
+                    ':find'   => $findings,
+                    ':notes'  => $notes,
+                    ':uid'    => $user['id'],
+                ]);
+                $qcId = $db->lastInsertId();
+            }
+
+            // Update item kuantitas & link QC inspection
+            $stmtUpdItem = $db->prepare("
+                UPDATE goods_receipt_items 
+                SET qty_accepted = :acc, qty_rejected = :rej, qc_inspection_id = :qcid, notes = :notes
+                WHERE id = :id
+            ");
+
+            // Periksa pergerakan stok untuk mencegah double stock
+            $stmtCheckStock = $db->prepare("
+                SELECT COUNT(*) FROM stock_movements 
+                WHERE ref_type = 'goods_receipt' AND ref_id = :grid AND qty_in > 0
+            ");
+            $stmtCheckStock->execute([':grid' => $grId]);
+            $alreadyStocked = ((int)$stmtCheckStock->fetchColumn() > 0);
+
+            foreach ($items as $it) {
+                $p = $postedItems[$it['id']] ?? [];
+                $acc = isset($p['qty_accepted']) ? parseDecimal($p['qty_accepted']) : (float)$it['qty_received'];
+                $rej = isset($p['qty_rejected']) ? parseDecimal($p['qty_rejected']) : 0.0;
+                $itemNotes = trim($p['notes'] ?? $it['notes'] ?? '');
+
+                if ($newGrStatus === 'rejected') {
+                    $acc = 0.0;
+                    $rej = (float)$it['qty_received'];
+                }
+
+                $stmtUpdItem->execute([
+                    ':acc'   => $acc,
+                    ':rej'   => $rej,
+                    ':qcid'  => $qcId,
+                    ':notes' => $itemNotes ?: ($acc > 0 ? 'Lolos spesifikasi QC' : 'Ditolak/Afkir QC'),
+                    ':id'    => $it['id'],
+                ]);
+
+                // Tambahkan stok HANYA jika belum pernah ditambahkan & qty_accepted > 0
+                if (!$alreadyStocked && $acc > 0 && in_array($newGrStatus, ['accepted', 'partially_accepted'])) {
+                    InventoryService::addStock(
+                        $it['item_id'],
+                        $gr['warehouse_id'],
+                        $acc,
+                        'goods_receipt',
+                        $grId,
+                        $gr['gr_number'],
+                        "Penerimaan bahan baku lolos QC dari PO {$gr['po_number']}",
+                        $user['id'],
+                        $db
+                    );
+                }
+
+                // Update progres PO items jika relevan
+                $poiId = $it['purchase_order_item_id'];
+                if (!$poiId) {
+                    $stmtPoi = $db->prepare("SELECT id FROM purchase_order_items WHERE purchase_order_id = ? AND item_id = ? LIMIT 1");
+                    $stmtPoi->execute([$gr['purchase_order_id'], $it['item_id']]);
+                    $poiId = $stmtPoi->fetchColumn() ?: null;
+                }
+                if ($poiId && !$alreadyStocked && $acc > 0) {
+                    $db->prepare("UPDATE purchase_order_items SET qty_received = qty_received + :qty_acc WHERE id = :id")->execute([
+                        ':qty_acc' => $acc,
+                        ':id'      => $poiId,
+                    ]);
+                }
+            }
+
+            // Update status PO
+            $stmtPoCheck = $db->prepare("
+                SELECT SUM(qty_ordered) AS total_ordered, SUM(qty_received) AS total_rec 
+                FROM purchase_order_items 
+                WHERE purchase_order_id = :po_id
+            ");
+            $stmtPoCheck->execute([':po_id' => $gr['purchase_order_id']]);
+            $poTotals = $stmtPoCheck->fetch();
+            $totRec = (float)($poTotals['total_rec'] ?? 0);
+            $totOrd = (float)($poTotals['total_ordered'] ?? 0);
+
+            if ($totRec <= 0.001) {
+                $newPoStatus = 'approved';
+            } elseif ($totRec < $totOrd) {
+                $newPoStatus = 'partially_received';
+            } else {
+                $newPoStatus = 'received';
+            }
+            $db->prepare("UPDATE purchase_orders SET status = :status, updated_at = NOW(), updated_by = :uid WHERE id = :id")->execute([
+                ':status' => $newPoStatus,
+                ':uid'    => $user['id'],
+                ':id'     => $gr['purchase_order_id'],
+            ]);
+
+            // Update status GR
+            $db->prepare("
+                UPDATE goods_receipts 
+                SET status = :status, notes = CONCAT_WS(' | QC: ', notes, :notes),
+                    updated_at = NOW(), updated_by = :uid 
+                WHERE id = :id
+            ")->execute([
+                ':status' => $newGrStatus,
+                ':notes'  => $findings,
+                ':uid'    => $user['id'],
+                ':id'     => $grId,
+            ]);
+
+            logAudit($user['id'], 'update', 'goods_receipts', $grId, ['status' => $gr['status']], [
+                'status'         => $newGrStatus,
+                'qc_inspection'  => $inspNumber,
+                'total_accepted' => $totalAccepted,
+                'total_rejected' => $totalRejected,
+            ]);
+
+            $db->commit();
+            setFlash('success', "Pemeriksaan mutu QC ({$inspNumber}) berhasil dicatat. Status GR kini: " . strtoupper($newGrStatus) . ".");
+            header("Location: index.php?page=expenditure_procurement/gr_detail&id={$grId}");
+            exit;
+        } elseif ($action === 'cancel_gr') {
             if ($gr['status'] === 'cancelled') {
                 throw new Exception("Penerimaan barang {$gr['gr_number']} sudah dibatalkan sebelumnya.");
             }
@@ -174,15 +383,21 @@ include __DIR__ . '/../../includes/header.php';
     </div>
     <div class="page-actions" style="display: flex; gap: 8px; flex-wrap: wrap;">
         <a href="index.php?page=expenditure_procurement/gr" class="btn btn-secondary">&laquo; Kembali</a>
+
+        <?php if (in_array($gr['status'], ['inspecting', 'draft']) && in_array($user['role_code'] ?? '', ['admin', 'qc', 'manager'])): ?>
+            <button type="button" class="btn btn-primary" onclick="openQcModal();" style="background: #EE2726; border-color: #EE2726; font-weight: 700;">
+                🧪 Uji &amp; Keputusan QC
+            </button>
+        <?php endif; ?>
         
         <?php if (!$existingInvoice && in_array($gr['status'], ['accepted', 'partially_accepted'])): ?>
-            <a href="index.php?page=expenditure_procurement/invoice_create&gr_id=<?= $gr['id'] ?>" class="btn btn-primary">
-                📄 Proses Tagihan Pemasok & Three-Way Match
+            <a href="index.php?page=expenditure_procurement/invoice_create&gr_id=<?= $gr['id'] ?>" class="btn btn-primary" style="background: #16a34a; border-color: #16a34a; font-weight: 700;">
+                📄 Proses Tagihan Pemasok &amp; Three-Way Match &raquo;
             </a>
         <?php endif; ?>
 
         <?php if ($gr['status'] !== 'cancelled'): ?>
-            <button type="button" class="btn btn-danger" onclick="openModal('cancel-gr-modal')">
+            <button type="button" class="btn btn-danger" onclick="openCancelModal()">
                 ✕ Batalkan Penerimaan (Reversal)
             </button>
         <?php endif; ?>
@@ -272,31 +487,242 @@ include __DIR__ . '/../../includes/header.php';
     </div>
 <?php endif; ?>
 
-<!-- Modal Pembatalan GR -->
-<div id="cancel-gr-modal" class="modal-overlay">
-    <div class="modal-dialog">
-        <div class="modal-header">
-            <h3 class="modal-title">Konfirmasi Pembatalan Penerimaan Barang: <?= e($gr['gr_number']) ?></h3>
-            <button type="button" class="modal-close" onclick="closeModal('cancel-gr-modal')">&times;</button>
-        </div>
-        <form action="index.php?page=expenditure_procurement/gr_detail&id=<?= $grId ?>" method="POST">
-            <?= csrfField() ?>
-            <input type="hidden" name="action" value="cancel_gr">
-            <div class="modal-body">
-                <p style="color: var(--danger); font-size: 13.5px; margin-bottom: 12px;">
-                    Peringatan: Membatalkan penerimaan barang ini akan secara otomatis menarik kembali (mengurangi) stok fisik dari gudang <strong><?= e($gr['warehouse_name']) ?></strong> dan mengembalikan kuantitas sisa pesanan pada PO terkait.
-                </p>
-                <div class="form-group">
-                    <label class="form-label required">Alasan Pembatalan / Retur ke Vendor</label>
-                    <textarea name="cancel_reason" class="form-control" rows="3" required placeholder="Jelaskan alasan resmi pembatalan penerimaan barang..."></textarea>
+<!-- Modal Uji & Keputusan QC Bahan Masuk -->
+<div id="qc-gr-modal" class="modal modal-backdrop" style="display:none;">
+    <div class="modal-dialog modal-lg" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 class="modal-title">Uji Kualitas (QC) &amp; Keputusan Masuk Barang: <?= e($gr['gr_number']) ?></h3>
+                <button type="button" class="modal-close" onclick="closeQcModal()">&times;</button>
+            </div>
+            <form action="index.php?page=expenditure_procurement/gr_detail&id=<?= $grId ?>" method="POST">
+                <?= csrfField() ?>
+                <input type="hidden" name="action" value="qc_decision">
+                <div class="modal-body">
+                    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 13px;">
+                        <div><strong>Vendor:</strong> <?= e($gr['supplier_name']) ?></div>
+                        <div><strong>Ref. PO:</strong> <?= e($gr['po_number']) ?></div>
+                        <div><strong>Gudang Penerima:</strong> <?= e($gr['warehouse_name']) ?></div>
+                        <div><strong>Tanggal GR:</strong> <?= formatDate($gr['receipt_date']) ?></div>
+                    </div>
+
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px;">
+                        <div class="form-group mb-0">
+                            <label class="form-label required" style="font-weight: 700; font-size: 12.5px;">Tanggal Pengujian QC</label>
+                            <input type="date" name="inspection_date" class="form-control" value="<?= date('Y-m-d') ?>" required style="font-size: 13px;">
+                        </div>
+                        <div class="form-group mb-0">
+                            <label class="form-label required" style="font-weight: 700; font-size: 12.5px;">Keputusan Umum QC</label>
+                            <select name="decision" id="qcDecisionSelect" class="form-control" required style="font-size: 13px;" onchange="handleQcDecisionChange(this.value)">
+                                <option value="accepted" selected>Diterima Penuh (Accepted) &rarr; Masuk Stok Gudang</option>
+                                <option value="partially_accepted">Diterima Sebagian (Partially Accepted)</option>
+                                <option value="rejected">Ditolak Total (Rejected) &rarr; Tidak Masuk Stok</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="form-group mb-3">
+                        <label class="form-label required" style="font-weight: 700; font-size: 12.5px;">Parameter Pengujian Mutu (Fisik, Kimia, CCP, SNI)</label>
+                        <textarea name="parameters" class="form-control" rows="2" required style="font-size: 12.5px;" placeholder="Kadar Air, FFA, Kemasan Utuh, Bebas Cemaran Fisik/Kimia/Biologi">Uji kadar air, organoleptik aroma/rasa, integritas kemasan primer, bebas kontaminasi fisik/biologis sesuai standar Mayora QA.</textarea>
+                    </div>
+
+                    <div class="form-group mb-3">
+                        <label class="form-label required" style="font-weight: 700; font-size: 12.5px;">Temuan Analisis Mutu</label>
+                        <input type="text" name="findings" class="form-control" style="font-size: 12.5px;" value="Seluruh parameter uji memenuhi batas spesifikasi penerimaan bahan baku Mayora." required>
+                    </div>
+
+                    <div class="form-group mb-3">
+                        <label class="form-label" style="font-weight: 700; font-size: 12.5px;">Rincian Kuantitas Diterima &amp; Ditolak per Item</label>
+                        <div class="table-responsive" style="max-height: 240px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 6px;">
+                            <table class="table table-bordered" style="font-size: 12.5px; margin-bottom: 0;">
+                                <thead style="background: #f8fafc;">
+                                    <tr>
+                                        <th>Nama Barang</th>
+                                        <th class="text-right" style="width: 100px;">Qty Datang</th>
+                                        <th class="text-right" style="width: 130px;">Qty Diterima (Stok)</th>
+                                        <th class="text-right" style="width: 130px;">Qty Ditolak (Reject)</th>
+                                        <th>Catatan</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <?php foreach ($items as $it): ?>
+                                        <tr>
+                                            <td>
+                                                <strong><?= e($it['item_name']) ?></strong>
+                                                <div style="font-size: 11px; color: #64748b;"><?= e($it['unit_name']) ?></div>
+                                            </td>
+                                            <td class="text-right" style="font-weight: 700;">
+                                                <?= formatNumber($it['qty_received']) ?>
+                                                <input type="hidden" id="max_qty_<?= $it['id'] ?>" value="<?= (float)$it['qty_received'] ?>">
+                                            </td>
+                                            <td>
+                                                <input type="number" step="0.01" min="0" max="<?= (float)$it['qty_received'] ?>" 
+                                                    name="items[<?= $it['id'] ?>][qty_accepted]" 
+                                                    id="qty_acc_<?= $it['id'] ?>"
+                                                    value="<?= (float)($it['qty_accepted'] > 0 ? $it['qty_accepted'] : $it['qty_received']) ?>" 
+                                                    class="form-control form-control-sm text-right item-qty-acc" 
+                                                    oninput="updateItemRej(<?= $it['id'] ?>)" required>
+                                            </td>
+                                            <td>
+                                                <input type="number" step="0.01" min="0" max="<?= (float)$it['qty_received'] ?>" 
+                                                    name="items[<?= $it['id'] ?>][qty_rejected]" 
+                                                    id="qty_rej_<?= $it['id'] ?>"
+                                                    value="<?= (float)$it['qty_rejected'] ?>" 
+                                                    class="form-control form-control-sm text-right item-qty-rej" 
+                                                    oninput="updateItemAcc(<?= $it['id'] ?>)" required>
+                                            </td>
+                                            <td>
+                                                <input type="text" name="items[<?= $it['id'] ?>][notes]" value="<?= e($it['notes'] ?: 'Kondisi baik & sesuai standar') ?>" class="form-control form-control-sm" placeholder="Catatan item...">
+                                            </td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div style="font-size: 11px; color: #64748b; margin-top: 4px;">
+                            Hanya kuantitas yang berstatus "Diterima" yang akan dimasukkan ke stok persediaan gudang.
+                        </div>
+                    </div>
+
+                    <div class="form-group mb-0">
+                        <label class="form-label" style="font-weight: 700; font-size: 12.5px;">Catatan Tambahan Keputusan QC</label>
+                        <input type="text" name="notes" class="form-control" style="font-size: 12.5px;" placeholder="Catatan rilis atau instruksi karantina/retur...">
+                    </div>
                 </div>
-            </div>
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" onclick="closeModal('cancel-gr-modal')">Tutup</button>
-                <button type="submit" class="btn btn-danger">Ya, Batalkan & Tarik Stok</button>
-            </div>
-        </form>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" onclick="closeQcModal()">Tutup</button>
+                    <button type="submit" class="btn btn-primary" style="background: #EE2726; border-color: #EE2726; font-weight: 700;">
+                        Simpan Keputusan QC &amp; Perbarui Stok
+                    </button>
+                </div>
+            </form>
+        </div>
     </div>
 </div>
+
+<!-- Modal Pembatalan GR -->
+<div id="cancel-gr-modal" class="modal modal-backdrop" style="display:none;">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 class="modal-title">Konfirmasi Pembatalan Penerimaan Barang: <?= e($gr['gr_number']) ?></h3>
+                <button type="button" class="modal-close" onclick="closeCancelModal()">&times;</button>
+            </div>
+            <form action="index.php?page=expenditure_procurement/gr_detail&id=<?= $grId ?>" method="POST">
+                <?= csrfField() ?>
+                <input type="hidden" name="action" value="cancel_gr">
+                <div class="modal-body">
+                    <p style="color: var(--danger); font-size: 13.5px; margin-bottom: 12px;">
+                        Peringatan: Membatalkan penerimaan barang ini akan secara otomatis menarik kembali (mengurangi) stok fisik dari gudang <strong><?= e($gr['warehouse_name']) ?></strong> dan mengembalikan kuantitas sisa pesanan pada PO terkait.
+                    </p>
+                    <div class="form-group">
+                        <label class="form-label required">Alasan Pembatalan / Retur ke Vendor</label>
+                        <textarea name="cancel_reason" class="form-control" rows="3" required placeholder="Jelaskan alasan resmi pembatalan penerimaan barang..."></textarea>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" onclick="closeCancelModal()">Tutup</button>
+                    <button type="submit" class="btn btn-danger">Ya, Batalkan & Tarik Stok</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script>
+function openQcModal() {
+    const modal = document.getElementById('qc-gr-modal');
+    if (modal) {
+        modal.style.display = 'flex';
+        modal.classList.add('active', 'show');
+        document.body.style.overflow = 'hidden';
+    }
+}
+
+function closeQcModal() {
+    const modal = document.getElementById('qc-gr-modal');
+    if (modal) {
+        modal.style.display = 'none';
+        modal.classList.remove('active', 'show');
+        document.body.style.overflow = '';
+    }
+}
+
+function openCancelModal() {
+    const modal = document.getElementById('cancel-gr-modal');
+    if (modal) {
+        modal.style.display = 'flex';
+        modal.classList.add('active', 'show');
+        document.body.style.overflow = 'hidden';
+    }
+}
+
+function closeCancelModal() {
+    const modal = document.getElementById('cancel-gr-modal');
+    if (modal) {
+        modal.style.display = 'none';
+        modal.classList.remove('active', 'show');
+        document.body.style.overflow = '';
+    }
+}
+
+function updateItemRej(itemId) {
+    const maxQty = parseFloat(document.getElementById('max_qty_' + itemId).value) || 0;
+    const accInput = document.getElementById('qty_acc_' + itemId);
+    const rejInput = document.getElementById('qty_rej_' + itemId);
+    let acc = parseFloat(accInput.value) || 0;
+    if (acc > maxQty) { acc = maxQty; accInput.value = maxQty; }
+    if (acc < 0) { acc = 0; accInput.value = 0; }
+    rejInput.value = (maxQty - acc).toFixed(2);
+}
+
+function updateItemAcc(itemId) {
+    const maxQty = parseFloat(document.getElementById('max_qty_' + itemId).value) || 0;
+    const accInput = document.getElementById('qty_acc_' + itemId);
+    const rejInput = document.getElementById('qty_rej_' + itemId);
+    let rej = parseFloat(rejInput.value) || 0;
+    if (rej > maxQty) { rej = maxQty; rejInput.value = maxQty; }
+    if (rej < 0) { rej = 0; rejInput.value = 0; }
+    accInput.value = (maxQty - rej).toFixed(2);
+}
+
+function handleQcDecisionChange(val) {
+    const accInputs = document.querySelectorAll('.item-qty-acc');
+    const rejInputs = document.querySelectorAll('.item-qty-rej');
+
+    if (val === 'rejected') {
+        accInputs.forEach(function(inp) {
+            const id = inp.id.replace('qty_acc_', '');
+            inp.value = '0.00';
+            const max = document.getElementById('max_qty_' + id).value;
+            document.getElementById('qty_rej_' + id).value = parseFloat(max).toFixed(2);
+        });
+    } else if (val === 'accepted') {
+        accInputs.forEach(function(inp) {
+            const id = inp.id.replace('qty_acc_', '');
+            const max = document.getElementById('max_qty_' + id).value;
+            inp.value = parseFloat(max).toFixed(2);
+            document.getElementById('qty_rej_' + id).value = '0.00';
+        });
+    }
+}
+
+document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') {
+        closeQcModal();
+        closeCancelModal();
+    }
+});
+
+document.querySelectorAll('.modal, .modal-backdrop').forEach(function(m) {
+    m.addEventListener('click', function(e) {
+        if (e.target === m) {
+            m.style.display = 'none';
+            m.classList.remove('active', 'show');
+            document.body.style.overflow = '';
+        }
+    });
+});
+</script>
 
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

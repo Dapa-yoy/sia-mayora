@@ -224,17 +224,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_process_return
            ->execute([':uid' => $user['id'], ':id' => $returnId]);
 
         // 6. Balanced Accounting Journal:
-        // Dr: Retur dan Potongan Rabat Penjualan (Account ID 41, code 4-9000) = amount
-        // Cr: Piutang Usaha Pelanggan Domestik (Account ID 8) = amount
+        // Dr: Retur dan Potongan Penjualan (4200 / 4-9000) = amount
+        // Cr: Piutang Usaha Pelanggan (1200) = amount
+        $accRetur   = JournalService::requireAccountIdByCode(['4200', '4-9000'], $db);
+        $accPiutang = JournalService::requireAccountIdByCode('1200', $db);
+
         $journalLines = [
             [
-                'account_id'  => 41, // Retur Penjualan
+                'account_id'  => $accRetur,
                 'description' => "Retur Penjualan {$ret['return_number']} ({$cnNumber})",
                 'debit'       => (float)$ret['total_amount'],
                 'credit'      => 0,
             ],
             [
-                'account_id'  => 8, // Piutang Usaha
+                'account_id'  => $accPiutang,
                 'description' => "Pengurangan Piutang Nota Kredit {$cnNumber}",
                 'debit'       => 0,
                 'credit'      => (float)$ret['total_amount'],

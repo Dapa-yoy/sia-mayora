@@ -114,7 +114,7 @@ include __DIR__ . '/../../includes/dashboard_header.php';
     <a href="index.php?page=hr_payroll/leave_overtime" class="px-3 py-1.5 rounded-md bg-gray-50 border border-gray-200 text-[11px] font-semibold text-gray-700 hover:border-red-400 hover:text-[#EE2726] transition-colors">
       📅 Cuti &amp; Lembur
     </a>
-    <a href="index.php?page=hr_payroll/payroll_process" class="px-3 py-1.5 rounded-md bg-gray-50 border border-gray-200 text-[11px] font-semibold text-gray-700 hover:border-red-400 hover:text-[#EE2726] transition-colors">
+    <a href="index.php?page=hr_payroll/payroll" class="px-3 py-1.5 rounded-md bg-gray-50 border border-gray-200 text-[11px] font-semibold text-gray-700 hover:border-red-400 hover:text-[#EE2726] transition-colors">
       💰 Hitung Payroll
     </a>
     <a href="index.php?page=hr_payroll/salary_verification" class="px-3 py-1.5 rounded-md bg-[#EE2726] text-white text-[11px] font-semibold hover:bg-red-700 transition-colors">

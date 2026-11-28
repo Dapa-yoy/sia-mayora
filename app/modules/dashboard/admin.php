@@ -95,17 +95,20 @@ $pendingApprovalsCount = (int)$db->query("
     ) AS total_pending
 ")->fetchColumn();
 
-// 8. Tren Bulanan Penjualan vs Pengadaan (6 Bulan Terakhir)
+// 8. Tren Bulanan Penjualan vs Pengadaan Bahan Baku (6 Bulan Terakhir)
 $monthlyTrend = $db->query("
     SELECT 
         DATE_FORMAT(so.so_date, '%b %Y') AS month_label,
         DATE_FORMAT(so.so_date, '%Y-%m') AS ym,
         COALESCE(SUM(so.total_amount), 0) AS sales_total,
         (
-            SELECT COALESCE(SUM(po.total_amount), 0)
+            SELECT COALESCE(SUM(poi.subtotal), 0)
             FROM purchase_orders po 
+            JOIN purchase_order_items poi ON po.id = poi.purchase_order_id
+            JOIN items i ON poi.item_id = i.id
             WHERE DATE_FORMAT(po.po_date, '%Y-%m') = DATE_FORMAT(so.so_date, '%Y-%m')
               AND po.status NOT IN ('cancelled')
+              AND i.name NOT LIKE '%Mesin%' AND i.name NOT LIKE '%Konveyor%'
         ) AS purchase_total
     FROM sales_orders so
     WHERE so.status NOT IN ('cancelled')
@@ -186,22 +189,26 @@ include __DIR__ . '/../../includes/dashboard_header.php';
 
 <!-- Chart: Tren 6 Bulan Penjualan vs Pengadaan -->
 <section class="max-w-5xl mb-12 bg-white rounded-xl border border-gray-150 p-6 shadow-sm">
-  <div class="flex items-center justify-between mb-4">
+  <div class="flex items-center justify-between mb-4 flex-wrap gap-2">
     <div>
       <h3 class="text-[14px] font-bold text-[#111827]">Tren Kinerja Keuangan &amp; Operasional (6 Bulan Terakhir)</h3>
-      <p class="text-[11.5px] text-[#687588]">Perbandingan total omset penjualan vs belanja pengadaan bahan baku (dalam Juta Rupiah)</p>
+      <p class="text-[11.5px] text-[#687588]">Perbandingan total omset penjualan vs belanja pengadaan bahan baku operasional (dalam Juta Rupiah)</p>
     </div>
-    <div class="flex items-center gap-3">
+    <div class="flex items-center gap-4">
       <span class="flex items-center gap-1.5 text-[11px] font-semibold text-gray-700">
-        <span class="w-2.5 h-2.5 rounded-full bg-[#EE2726] inline-block"></span> Penjualan
+        <span class="w-2.5 h-2.5 rounded-full bg-[#EE2726] inline-block"></span> Penjualan (Sumbu Kiri)
       </span>
       <span class="flex items-center gap-1.5 text-[11px] font-semibold text-gray-700">
-        <span class="w-2.5 h-2.5 rounded-full bg-[#3b82f6] inline-block"></span> Pengadaan
+        <span class="w-2.5 h-2.5 rounded-full bg-[#3b82f6] inline-block"></span> Pengadaan Bahan Baku (Sumbu Kanan)
       </span>
     </div>
   </div>
   <div class="h-64 w-full">
     <canvas id="adminTrendChart"></canvas>
+  </div>
+  <div class="mt-3 pt-3 border-t border-gray-100 flex items-center justify-between text-[11px] text-[#687588]">
+    <span>💡 Belanja mesin &amp; aset modal (CapEx) dicatat terpisah dalam siklus pengadaan aktiva tetap.</span>
+    <a href="index.php?page=expenditure_procurement/po" class="text-[#EE2726] font-semibold hover:underline">Lihat Rincian Pengadaan &rarr;</a>
   </div>
 </section>
 
@@ -217,6 +224,7 @@ document.addEventListener('DOMContentLoaded', function() {
           {
             label: 'Penjualan',
             data: <?= $salesSeries ?>,
+            yAxisID: 'ySales',
             borderColor: '#EE2726',
             backgroundColor: 'rgba(238, 39, 38, 0.08)',
             borderWidth: 2.5,
@@ -226,8 +234,9 @@ document.addEventListener('DOMContentLoaded', function() {
             pointBackgroundColor: '#EE2726'
           },
           {
-            label: 'Pengadaan',
+            label: 'Pengadaan Bahan Baku',
             data: <?= $purchaseSeries ?>,
+            yAxisID: 'yPurchase',
             borderColor: '#3b82f6',
             backgroundColor: 'rgba(59, 130, 246, 0.05)',
             borderWidth: 2,
@@ -246,16 +255,42 @@ document.addEventListener('DOMContentLoaded', function() {
           legend: { display: false },
           tooltip: {
             callbacks: {
-              label: function(c) { return c.dataset.label + ': Rp ' + c.parsed.y.toLocaleString('id-ID') + ' Juta'; }
+              label: function(c) { 
+                return c.dataset.label + ': Rp ' + c.parsed.y.toLocaleString('id-ID', {minimumFractionDigits: 1, maximumFractionDigits: 1}) + ' Juta'; 
+              }
             }
           }
         },
         scales: {
           x: { grid: { display: false } },
-          y: {
+          ySales: {
+            type: 'linear',
+            position: 'left',
             grid: { color: '#f1f5f9' },
             ticks: {
+              color: '#EE2726',
               callback: function(v) { return 'Rp ' + v.toLocaleString('id-ID') + ' Jt'; }
+            },
+            title: {
+              display: true,
+              text: 'Penjualan (Jt)',
+              color: '#EE2726',
+              font: { size: 10, weight: 'bold' }
+            }
+          },
+          yPurchase: {
+            type: 'linear',
+            position: 'right',
+            grid: { display: false },
+            ticks: {
+              color: '#3b82f6',
+              callback: function(v) { return 'Rp ' + v.toLocaleString('id-ID') + ' Jt'; }
+            },
+            title: {
+              display: true,
+              text: 'Pengadaan (Jt)',
+              color: '#3b82f6',
+              font: { size: 10, weight: 'bold' }
             }
           }
         }

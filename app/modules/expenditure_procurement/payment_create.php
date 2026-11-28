@@ -127,10 +127,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_payment'])) {
             ]);
 
             // Accounting Journal (PRD 13)
-            // Debit: Utang Usaha (Akun 2100 / ID 11)
-            // Credit: Kas & Bank (Akun 1120 / Bank BCA / ID 3)
-            $accUtang = JournalService::getAccountIdByCode('2100', $db) ?: 11;
-            $accBank  = JournalService::getAccountIdByCode('1120', $db) ?: 3;
+            // Debit: Utang Usaha (Akun 2100 / 2-1100)
+            // Credit: Kas & Bank (Akun 1120 / 1130 / 1110 / 1100)
+            $accUtang = JournalService::requireAccountIdByCode(['2100', '2-1100'], $db);
+            if ($paymentMethod === 'cash') {
+                $accBank = JournalService::requireAccountIdByCode(['1110', '1100'], $db);
+            } elseif (stripos($bankName, 'Mandiri') !== false) {
+                $accBank = JournalService::requireAccountIdByCode(['1130', '1100'], $db);
+            } else {
+                $accBank = JournalService::requireAccountIdByCode(['1120', '1100'], $db);
+            }
 
             $journalLines = [
                 [

@@ -5,14 +5,14 @@
  */
 
 :root {
-    --mayora-red: #d80000;
-    --mayora-red-hover: #b80000;
-    --mayora-red-light: #fdecec;
-    --mayora-red-focus: #fbcaca;
-    --primary: #d80000;
-    --primary-hover: #b80000;
-    --primary-light: #fdecec;
-    --primary-dark: #8c0000;
+    --mayora-red: #EE2726;
+    --mayora-red-hover: #cc1f1e;
+    --mayora-red-light: #FFF2F2;
+    --mayora-red-focus: #fecaca;
+    --primary: #EE2726;
+    --primary-hover: #cc1f1e;
+    --primary-light: #FFF2F2;
+    --primary-dark: #b91c1c;
     --secondary: #6b7280;
     --secondary-hover: #4b5563;
     --bg-main: #ffffff;
@@ -90,6 +90,9 @@ svg {
     display: flex;
     flex-direction: column;
     overflow-y: auto;
+    height: 100vh;
+    position: sticky;
+    top: 0;
     z-index: 10;
 }
 
@@ -139,9 +142,9 @@ svg {
 }
 
 .side nav a.on, .sidebar-nav .nav-item.active, .sidebar-nav .nav-subitem.active {
-    background: var(--mayora-red-light);
-    color: var(--mayora-red);
-    font-weight: 600;
+    background: #FFF2F2 !important;
+    color: #EE2726 !important;
+    font-weight: 600 !important;
 }
 
 .side nav a:hover:not(.on), .sidebar-nav .nav-item:hover:not(.active), .sidebar-nav .nav-subitem:hover:not(.active) {
@@ -832,76 +835,209 @@ textarea.form-control, textarea {
 }
 
 /* -------------------------------------------------------------
- * Modals
+ * Modals & Dialogs (Centered, Overlay, Backdrop, Responsive)
  * ----------------------------------------------------------- */
-.modal-backdrop {
+.modal-backdrop,
+.modal {
     display: none;
     position: fixed;
     top: 0;
     left: 0;
     width: 100%;
     height: 100%;
-    background-color: rgba(0, 0, 0, 0.45);
-    z-index: 1000;
+    background-color: rgba(15, 23, 42, 0.55);
+    backdrop-filter: blur(2px);
+    z-index: 1050;
     justify-content: center;
     align-items: center;
     padding: 16px;
+    overflow-x: hidden;
+    overflow-y: auto;
 }
 
-.modal-backdrop.active, .modal-backdrop.show {
-    display: flex;
+.modal-backdrop.active, 
+.modal-backdrop.show,
+.modal.active,
+.modal.show,
+.modal[style*="display: block"] {
+    display: flex !important;
 }
 
 .modal-dialog {
     background: #ffffff;
-    border-radius: 8px;
+    border-radius: 12px;
     width: 100%;
-    max-width: 500px;
-    box-shadow: 0 10px 25px rgba(0,0,0,0.15);
+    max-width: 540px;
+    box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.2), 0 10px 10px -5px rgba(0, 0, 0, 0.08);
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    margin: auto;
+    position: relative;
+    border: 1px solid #e2e8f0;
+    animation: modalSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.modal-dialog.modal-sm { max-width: 440px; }
+.modal-dialog.modal-lg { max-width: 760px; }
+.modal-dialog.modal-xl { max-width: 960px; }
+
+@keyframes modalSlideIn {
+    from {
+        opacity: 0;
+        transform: translateY(-16px) scale(0.97);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+.modal-content {
+    background: #ffffff;
+    border-radius: 12px;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: none;
 }
 
 .modal-header {
-    padding: 14px 18px;
-    border-bottom: 1px solid var(--border-color);
+    padding: 16px 20px;
+    border-bottom: 1px solid #e2e8f0;
+    background: #f8fafc;
     display: flex;
     justify-content: space-between;
     align-items: center;
 }
 
 .modal-title {
-    font-size: 14px;
+    font-size: 15px;
     font-weight: 700;
-    color: #111827;
+    color: #0f172a;
+    margin: 0;
 }
 
-.modal-close {
-    background: none;
+.modal-close,
+.modal .close {
+    background: transparent;
     border: none;
-    font-size: 20px;
+    font-size: 22px;
+    font-weight: 600;
     line-height: 1;
-    color: #9ca3af;
+    color: #94a3b8;
     cursor: pointer;
+    padding: 4px 8px;
+    border-radius: 6px;
+    transition: all 0.15s ease;
 }
-.modal-close:hover {
-    color: #111827;
+
+.modal-close:hover,
+.modal .close:hover {
+    color: #ef4444;
+    background: #fee2e2;
 }
 
 .modal-body {
-    padding: 16px 18px;
-    max-height: 75vh;
+    padding: 18px 20px;
+    max-height: calc(85vh - 120px);
     overflow-y: auto;
 }
 
 .modal-footer {
-    padding: 12px 18px;
-    border-top: 1px solid var(--border-color);
+    padding: 14px 20px;
+    border-top: 1px solid #e2e8f0;
     display: flex;
     justify-content: flex-end;
-    gap: 8px;
-    background: #f9fafb;
+    gap: 10px;
+    background: #f8fafc;
+}
+
+/* -------------------------------------------------------------
+ * Standardized Pagination Styles (Mayora Red & White Theme)
+ * ----------------------------------------------------------- */
+.pagination-wrapper {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    padding: 12px 0;
+}
+
+.pagination {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.page-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 36px;
+    height: 36px;
+    padding: 0 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #334155;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    text-decoration: none;
+    transition: all 0.15s ease-in-out;
+    cursor: pointer;
+    user-select: none;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.page-link:hover:not(.disabled):not(.active) {
+    color: #EE2726;
+    border-color: #f87171;
+    background-color: #fef2f2;
+    transform: translateY(-1px);
+    box-shadow: 0 2px 4px rgba(238, 39, 38, 0.12);
+}
+
+.page-link.active {
+    color: #ffffff !important;
+    background-color: #EE2726 !important;
+    border-color: #EE2726 !important;
+    font-weight: 700;
+    box-shadow: 0 2px 6px rgba(238, 39, 38, 0.35);
+    cursor: default;
+}
+
+.page-link.disabled {
+    color: #94a3b8;
+    background-color: #f8fafc;
+    border-color: #e2e8f0;
+    cursor: not-allowed;
+    opacity: 0.65;
+    pointer-events: none;
+}
+
+.page-info {
+    font-size: 12px;
+    font-weight: 500;
+    color: #64748b;
+    text-align: center;
+}
+
+@media (max-width: 640px) {
+    .page-link {
+        min-width: 32px;
+        height: 32px;
+        padding: 0 8px;
+        font-size: 11.5px;
+    }
 }
 
 /* -------------------------------------------------------------

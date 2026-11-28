@@ -18,7 +18,39 @@ $where = ['1=1'];
 $params = [];
 
 if ($search !== '') {
-    $where[] = '(gr.gr_number LIKE :q OR s.name LIKE :q OR po.po_number LIKE :q OR gr.do_supplier LIKE :q)';
+    $searchLower = strtolower($search);
+    $statusMap = [
+        'draf'       => 'draft',
+        'draft'      => 'draft',
+        'inspeksi'   => 'inspecting',
+        'qc'         => 'inspecting',
+        'sedang'     => 'inspecting',
+        'diterima'   => 'accepted',
+        'terima'     => 'accepted',
+        'penuh'      => 'accepted',
+        'sebagian'   => 'partially_accepted',
+        'ditolak'    => 'rejected',
+        'tolak'      => 'rejected',
+        'afkir'      => 'rejected',
+        'dibatalkan' => 'cancelled',
+        'batal'      => 'cancelled',
+    ];
+
+    $matchedStatuses = [];
+    foreach ($statusMap as $kw => $stCode) {
+        if (strpos($searchLower, $kw) !== false) {
+            $matchedStatuses[] = $stCode;
+        }
+    }
+    $matchedStatuses = array_unique($matchedStatuses);
+
+    $searchConditions = '(gr.gr_number LIKE :q OR s.name LIKE :q OR po.po_number LIKE :q OR gr.do_supplier LIKE :q OR gr.status LIKE :q)';
+    if (!empty($matchedStatuses)) {
+        $statusInList = "'" . implode("','", array_map('addslashes', $matchedStatuses)) . "'";
+        $searchConditions = '(gr.gr_number LIKE :q OR s.name LIKE :q OR po.po_number LIKE :q OR gr.do_supplier LIKE :q OR gr.status IN (' . $statusInList . '))';
+    }
+
+    $where[] = $searchConditions;
     $params[':q'] = "%{$search}%";
 }
 
@@ -81,13 +113,13 @@ include __DIR__ . '/../../includes/header.php';
 <form action="index.php" method="GET" class="filter-bar">
     <input type="hidden" name="page" value="expenditure_procurement/gr">
     <div class="filter-group">
-        <input type="text" name="q" value="<?= e($search) ?>" placeholder="Cari nomor GR, vendor, no PO..." style="min-width: 240px;">
+        <input type="text" name="q" value="<?= e($search) ?>" placeholder="Cari no. GR, vendor, no. PO, atau status (draf, inspeksi, diterima, batal)..." style="min-width: 300px;">
     </div>
     <div class="filter-group">
         <select name="status">
             <option value="">-- Semua Status --</option>
             <option value="draft" <?= $status === 'draft' ? 'selected' : '' ?>>Draf</option>
-            <option value="inspecting" <?= $status === 'inspecting' ? 'selected' : '' ?>>Inspeksi QC</option>
+            <option value="inspecting" <?= $status === 'inspecting' ? 'selected' : '' ?>>Sedang Inspeksi QC</option>
             <option value="accepted" <?= $status === 'accepted' ? 'selected' : '' ?>>Diterima Penuh</option>
             <option value="partially_accepted" <?= $status === 'partially_accepted' ? 'selected' : '' ?>>Diterima Sebagian</option>
             <option value="rejected" <?= $status === 'rejected' ? 'selected' : '' ?>>Ditolak Total</option>

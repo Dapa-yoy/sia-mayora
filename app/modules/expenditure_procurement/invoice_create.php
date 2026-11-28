@@ -40,10 +40,15 @@ if ($selectedGrId > 0) {
 
     if ($selectedGr) {
         $stmtItems = $db->prepare("
-            SELECT gri.*, poi.unit_price, poi.qty_ordered, (gri.qty_accepted * poi.unit_price) AS expected_subtotal,
+            SELECT gri.*, 
+                   COALESCE(poi.unit_price, poi_fb.unit_price, 0) AS unit_price, 
+                   COALESCE(poi.qty_ordered, poi_fb.qty_ordered, gri.qty_received) AS qty_ordered, 
+                   (gri.qty_accepted * COALESCE(poi.unit_price, poi_fb.unit_price, 0)) AS expected_subtotal,
                    i.code AS item_code, i.name AS item_name, u.name AS unit_name
             FROM goods_receipt_items gri
-            JOIN purchase_order_items poi ON gri.purchase_order_item_id = poi.id
+            LEFT JOIN purchase_order_items poi ON gri.purchase_order_item_id = poi.id
+            LEFT JOIN goods_receipts gr ON gri.goods_receipt_id = gr.id
+            LEFT JOIN purchase_order_items poi_fb ON (poi_fb.purchase_order_id = gr.purchase_order_id AND poi_fb.item_id = gri.item_id)
             JOIN items i ON gri.item_id = i.id
             LEFT JOIN units u ON i.unit_id = u.id
             WHERE gri.goods_receipt_id = :gr_id
@@ -160,10 +165,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_invoice'])) {
             ]);
 
             // Automatic Internal Accounting Journal (PRD 13: Procurement / GR)
-            // Debit: Persediaan Bahan Baku (Akun 1310 / ID 7)
-            // Credit: Utang Usaha (Akun 2100 / ID 11)
-            $accPersediaan = JournalService::getAccountIdByCode('1310', $db) ?: 7;
-            $accUtang      = JournalService::getAccountIdByCode('2100', $db) ?: 11;
+            // Debit: Persediaan Bahan Baku (Akun 1310)
+            // Credit: Utang Usaha (Akun 2100 / 2-1100)
+            $accPersediaan = JournalService::requireAccountIdByCode('1310', $db);
+            $accUtang      = JournalService::requireAccountIdByCode(['2100', '2-1100'], $db);
 
             $journalLines = [
                 [
@@ -241,20 +246,45 @@ include __DIR__ . '/../../includes/header.php';
         <span class="card-title">Langkah 1: Pilih Dokumen Goods Receipt (GR) yang Sudah Diterima</span>
     </div>
     <div class="card-body">
-        <form action="index.php" method="GET" class="filter-bar" style="margin-bottom: 0;">
-            <input type="hidden" name="page" value="expenditure_procurement/invoice_create">
-            <div class="filter-group" style="flex: 1;">
-                <select name="gr_id" class="form-control" style="width: 100%;" onchange="this.form.submit()">
-                    <option value="">-- Pilih Penerimaan Barang (GR) --</option>
-                    <?php foreach ($grList as $gr): ?>
-                        <option value="<?= $gr['id'] ?>" <?= ($selectedGr && $selectedGr['id'] == $gr['id']) ? 'selected' : '' ?>>
-                            <?= e($gr['gr_number']) ?> &bull; <?= e($gr['supplier_name']) ?> (Ref: <?= e($gr['po_number']) ?> - Tgl GR: <?= formatDate($gr['receipt_date']) ?>)
-                        </option>
-                    <?php endforeach; ?>
-                </select>
+        <?php if (empty($grList)): ?>
+            <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; text-align: center;">
+                <div style="font-size: 32px; margin-bottom: 8px;">📦</div>
+                <h3 style="font-size: 15px; font-weight: 700; color: #1e293b; margin-bottom: 6px;">
+                    Semua Dokumen Penerimaan Barang (GR) Telah Selesai Ditagihkan
+                </h3>
+                <p style="font-size: 13px; color: #64748b; max-width: 600px; margin: 0 auto 16px auto; line-height: 1.5;">
+                    Sistem <em>Three-Way Matching</em> memastikan setiap dokumen Goods Receipt (GR) hanya dapat dibuatkan satu faktur pemasok untuk mencegah penagihan ganda. Saat ini seluruh penerimaan barang telah memiliki faktur tagihan resmi.
+                </p>
+                <div style="display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;">
+                    <a href="index.php?page=expenditure_procurement/gr" class="btn btn-secondary" style="font-size: 12.5px;">
+                        &larr; Lihat Daftar Penerimaan Barang (GR)
+                    </a>
+                    <?php if (in_array($user['role_code'] ?? '', ['admin', 'gudang', 'purchasing'])): ?>
+                        <a href="index.php?page=expenditure_procurement/gr_create" class="btn btn-primary" style="font-size: 12.5px; background: #EE2726; border-color: #EE2726;">
+                            + Catat Penerimaan Barang (GR) Baru
+                        </a>
+                    <?php endif; ?>
+                    <a href="index.php?page=expenditure_procurement/invoices" class="btn btn-secondary" style="font-size: 12.5px;">
+                        Daftar Faktur Pemasok &raquo;
+                    </a>
+                </div>
             </div>
-            <button type="submit" class="btn btn-secondary">Muat Dokumen GR</button>
-        </form>
+        <?php else: ?>
+            <form action="index.php" method="GET" class="filter-bar" style="margin-bottom: 0;">
+                <input type="hidden" name="page" value="expenditure_procurement/invoice_create">
+                <div class="filter-group" style="flex: 1;">
+                    <select name="gr_id" class="form-control" style="width: 100%;" onchange="this.form.submit()">
+                        <option value="">-- Pilih Penerimaan Barang (GR) Siap Tagih (<?= count($grList) ?> Tersedia) --</option>
+                        <?php foreach ($grList as $gr): ?>
+                            <option value="<?= $gr['id'] ?>" <?= ($selectedGr && $selectedGr['id'] == $gr['id']) ? 'selected' : '' ?>>
+                                <?= e($gr['gr_number']) ?> &bull; <?= e($gr['supplier_name']) ?> (Ref: <?= e($gr['po_number']) ?> - Tgl: <?= formatDate($gr['receipt_date']) ?>)
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <button type="submit" class="btn btn-secondary">Muat Dokumen GR</button>
+            </form>
+        <?php endif; ?>
     </div>
 </div>
 

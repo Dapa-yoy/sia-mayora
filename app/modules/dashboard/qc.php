@@ -130,8 +130,8 @@ include __DIR__ . '/../../includes/dashboard_header.php';
 
 <!-- Metric Row 2: Scrap & Incoming Rejects -->
 <div class="grid grid-cols-1 md:grid-cols-2 gap-8 max-w-4xl mb-10" data-purpose="scrap-rejects-metric">
-  <div class="flex flex-col">
-    <p class="text-[14px] font-semibold text-[#1e242b] mb-4">Akumulasi Produk Scrap / Afkir Pabrik</p>
+    <div class="flex flex-col">
+    <p class="text-[14px] font-semibold text-[#1e242b] mb-4">Akumulasi Bahan / Produk Scrap (Afkir Pabrik)</p>
     <span class="text-[30px] font-extrabold text-[#EE2726] tracking-tight leading-none"><?= number_format($totalScrapQty) ?> <span class="text-lg font-normal text-gray-500">Dus/Unit</span></span>
   </div>
   <div class="flex flex-col">

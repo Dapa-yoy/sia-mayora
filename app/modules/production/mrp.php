@@ -10,6 +10,7 @@ require_once __DIR__ . '/../../includes/auth.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 require_once __DIR__ . '/../../includes/csrf.php';
 require_once __DIR__ . '/../../services/notification_service.php';
+require_once __DIR__ . '/../../services/approval_service.php';
 
 requireLogin();
 enforcePageAccess('production/mrp');
@@ -65,10 +66,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new Exception('Data kuantitas pemesanan kekurangan material tidak valid.');
             }
 
-            // Insert PR Header
+            // Insert PR Header with status 'pending_approval' for manager workflow
             $stmtPr = $db->prepare("INSERT INTO purchase_requisitions 
                 (pr_number, department_id, requested_by, request_date, reason, total_estimated, status, created_at)
-                VALUES (?, ?, ?, CURDATE(), 'Otomatis dibuat dari Kalkulasi Kebutuhan Material (MRP) Mayora', ?, 'submitted', NOW())");
+                VALUES (?, ?, ?, CURDATE(), 'Otomatis dibuat dari Kalkulasi Kebutuhan Material (MRP) Mayora', ?, 'pending_approval', NOW())");
             $stmtPr->execute([$prNum, $deptId, $user['id'], $totalEst]);
             $prId = (int)$db->lastInsertId();
 
@@ -79,6 +80,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             foreach ($prItems as $pi) {
                 $stmtPri->execute([$prId, $pi['item_id'], $pi['qty'], $pi['unit_id'], $pi['price'], $pi['subtotal']]);
             }
+
+            // Register into Approval Workflow
+            ApprovalService::submit('purchase_requisition', $prId, $prNum, 'Otomatis dibuat dari Kalkulasi Kebutuhan Material (MRP)', $db);
 
             // Notification to Purchasing & Manager
             NotificationService::create([

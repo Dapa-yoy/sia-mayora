@@ -186,12 +186,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                ->execute([':amount' => $totalAmount, ':cust_id' => $custId]);
 
             // Post Balanced Accounting Journal:
-            // Dr: Piutang Usaha Pelanggan Domestik (Account ID 8) = totalAmount
-            // Cr: Penjualan Produk Mesin Otomasi Industri (Account ID 38) = subtotal
-            // Cr: Utang Perpajakan PPN Keluaran & PPh (Account ID 29) = taxAmount (if > 0)
+            // Dr: Piutang Usaha Pelanggan (1200) = totalAmount
+            // Cr: Pendapatan Penjualan (4100 / 4-1000) = subtotal
+            // Cr: Utang Perpajakan PPN Keluaran & PPh (2-1300 / 2300) = taxAmount (if > 0)
+            $accPiutang   = JournalService::requireAccountIdByCode('1200', $db);
+            $accPenjualan = JournalService::requireAccountIdByCode(['4100', '4-1000'], $db);
+
             $journalLines = [
                 [
-                    'account_id'  => 8, // Piutang Usaha
+                    'account_id'  => $accPiutang,
                     'description' => "Piutang Faktur Penjualan {$invoiceNumber}",
                     'debit'       => $totalAmount,
                     'credit'      => 0,
@@ -199,21 +202,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ];
 
             if ($taxAmount > 0) {
+                $accPPN = JournalService::requireAccountIdByCode(['2-1300', '2300'], $db);
                 $journalLines[] = [
-                    'account_id'  => 38, // Penjualan Produk
+                    'account_id'  => $accPenjualan,
                     'description' => "Pendapatan Penjualan {$invoiceNumber}",
                     'debit'       => 0,
                     'credit'      => $subtotal,
                 ];
                 $journalLines[] = [
-                    'account_id'  => 29, // PPN Keluaran
+                    'account_id'  => $accPPN,
                     'description' => "PPN Keluaran 11% Faktur {$invoiceNumber}",
                     'debit'       => 0,
                     'credit'      => $taxAmount,
                 ];
             } else {
                 $journalLines[] = [
-                    'account_id'  => 38, // Penjualan Produk
+                    'account_id'  => $accPenjualan,
                     'description' => "Pendapatan Penjualan {$invoiceNumber}",
                     'debit'       => 0,
                     'credit'      => $totalAmount,

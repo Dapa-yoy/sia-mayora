@@ -80,8 +80,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             // Accounting Journal: Debit WIP (1330), Kredit Raw Material (1310)
-            $accWIP = JournalService::getAccountIdByCode('1330', $db) ?: 9;
-            $accRaw = JournalService::getAccountIdByCode('1310', $db) ?: 7;
+            $accWIP = JournalService::requireAccountIdByCode('1330', $db);
+            $accRaw = JournalService::requireAccountIdByCode('1310', $db);
 
             $jLines = [
                 ['account_id' => $accWIP, 'description' => "Persediaan BDP - Bahan SPK {$mr['po_number']}", 'debit' => $totalMatCost, 'credit' => 0],

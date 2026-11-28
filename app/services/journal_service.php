@@ -191,15 +191,37 @@ class JournalService {
     }
 
     /**
-     * Find account ID by code
+     * Find account ID by code (supports single string or array of fallback candidate codes)
      */
     public static function getAccountIdByCode($code, $pdo = null) {
         if ($pdo === null) {
             $pdo = getDbConnection();
         }
+        if (is_array($code)) {
+            foreach ($code as $c) {
+                $id = self::getAccountIdByCode($c, $pdo);
+                if ($id) {
+                    return (int)$id;
+                }
+            }
+            return null;
+        }
         $stmt = $pdo->prepare('SELECT id FROM accounts WHERE code = :code LIMIT 1');
         $stmt->execute([':code' => $code]);
-        return $stmt->fetchColumn();
+        $val = $stmt->fetchColumn();
+        return $val !== false ? (int)$val : null;
+    }
+
+    /**
+     * Require account ID by code. Throws exception if not found, preventing silent fallback bugs.
+     */
+    public static function requireAccountIdByCode($code, $pdo = null) {
+        $id = self::getAccountIdByCode($code, $pdo);
+        if (!$id) {
+            $codesStr = is_array($code) ? implode(' / ', $code) : $code;
+            throw new Exception("Akun buku besar dengan kode [{$codesStr}] tidak ditemukan pada Chart of Accounts.");
+        }
+        return (int)$id;
     }
 
     /**

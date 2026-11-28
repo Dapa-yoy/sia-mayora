@@ -251,12 +251,13 @@ function renderPagination($pagination, $baseUrl) {
     $current = $pagination['current_page'];
     $total = $pagination['total_pages'];
 
-    $html = '<div class="pagination">';
+    $html = '<div class="pagination-wrapper">';
+    $html .= '<div class="pagination">';
     
     // First & Previous
     if ($current > 1) {
-        $html .= '<a href="' . $baseUrl . '&p=1" class="page-link">&laquo; Pertama</a>';
-        $html .= '<a href="' . $baseUrl . '&p=' . ($current - 1) . '" class="page-link">&lsaquo; Sebelumnya</a>';
+        $html .= '<a href="' . $baseUrl . '&p=1" class="page-link" title="Halaman Pertama">&laquo; Pertama</a>';
+        $html .= '<a href="' . $baseUrl . '&p=' . ($current - 1) . '" class="page-link" title="Halaman Sebelumnya">&lsaquo; Sebelumnya</a>';
     } else {
         $html .= '<span class="page-link disabled">&laquo; Pertama</span>';
         $html .= '<span class="page-link disabled">&lsaquo; Sebelumnya</span>';
@@ -276,14 +277,15 @@ function renderPagination($pagination, $baseUrl) {
 
     // Next & Last
     if ($current < $total) {
-        $html .= '<a href="' . $baseUrl . '&p=' . ($current + 1) . '" class="page-link">Berikutnya &rsaquo;</a>';
-        $html .= '<a href="' . $baseUrl . '&p=' . $total . '" class="page-link">Terakhir &raquo;</a>';
+        $html .= '<a href="' . $baseUrl . '&p=' . ($current + 1) . '" class="page-link" title="Halaman Berikutnya">Berikutnya &rsaquo;</a>';
+        $html .= '<a href="' . $baseUrl . '&p=' . $total . '" class="page-link" title="Halaman Terakhir">Terakhir &raquo;</a>';
     } else {
         $html .= '<span class="page-link disabled">Berikutnya &rsaquo;</span>';
         $html .= '<span class="page-link disabled">Terakhir &raquo;</span>';
     }
 
-    $html .= '<span class="page-info">Halaman ' . $current . ' dari ' . $total . ' (Total ' . $pagination['total_rows'] . ' data)</span>';
+    $html .= '</div>';
+    $html .= '<div class="page-info">Halaman ' . $current . ' dari ' . $total . ' &bull; Total ' . number_format($pagination['total_rows'], 0, ',', '.') . ' data</div>';
     $html .= '</div>';
 
     return $html;
@@ -529,7 +531,7 @@ function tgl($date) {
 }
 
 /**
- * Menghitung jumlah notifikasi pending / butuh otorisasi sesuai peran pengguna saat ini
+ * Menghitung jumlah notifikasi unread sesuai peran dan pengguna saat ini
  */
 function getSystemNotificationCount($user = null) {
     if (!$user) {
@@ -539,61 +541,13 @@ function getSystemNotificationCount($user = null) {
         return 0;
     }
 
-    // Prioritize persistent unread notifications from notifications table
     try {
         if (!class_exists('NotificationService')) {
             require_once __DIR__ . '/../services/notification_service.php';
         }
-        $notifUnread = NotificationService::getUnreadCount($user);
-        if ($notifUnread > 0) {
-            return $notifUnread;
-        }
+        return NotificationService::getUnreadCount($user);
     } catch (Exception $e) {
-        // Fallback to transaction pending counts
+        return 0;
     }
-
-    $db = getDbConnection();
-    $roleSource = !empty($user['role_code']) ? $user['role_code'] : ($user['role_name'] ?? '');
-    $role = strtolower(trim((string)$roleSource));
-    $count = 0;
-
-    try {
-        if (in_array($role, ['admin', 'administrator', 'manager', 'manajer', 'supervisor / manajer', 'supervisor/manajer'])) {
-            $mut = (int)$db->query("SELECT COUNT(*) FROM employee_mutations WHERE status = 'Menunggu'")->fetchColumn();
-            $trn = (int)$db->query("SELECT COUNT(*) FROM employee_trainings WHERE status = 'Menunggu'")->fetchColumn();
-            $trm = (int)$db->query("SELECT COUNT(*) FROM employee_terminations WHERE status = 'Menunggu Persetujuan'")->fetchColumn();
-            $pay = (int)$db->query("SELECT COUNT(*) FROM payroll_records WHERE status IN ('draft', 'calculated')")->fetchColumn();
-            $pr  = (int)$db->query("SELECT COUNT(*) FROM purchase_requisitions WHERE status = 'pending_approval'")->fetchColumn();
-            $count = $mut + $trn + $trm + $pay + $pr;
-        } elseif ($role === 'hr') {
-            $lv  = (int)$db->query("SELECT COUNT(*) FROM leave_overtime_requests WHERE status = 'pending'")->fetchColumn();
-            $pay = (int)$db->query("SELECT COUNT(*) FROM payroll_records WHERE status IN ('draft', 'calculated', 'rejected')")->fetchColumn();
-            $count = $lv + $pay;
-        } elseif ($role === 'finance') {
-            $pay = (int)$db->query("SELECT COUNT(*) FROM payroll_records WHERE status = 'verified'")->fetchColumn();
-            $inv = (int)$db->query("SELECT COUNT(*) FROM supplier_invoices WHERE status = 'draft'")->fetchColumn();
-            $count = $pay + $inv;
-        } elseif ($role === 'purchasing' || $role === 'pembelian') {
-            $pr = (int)$db->query("SELECT COUNT(*) FROM purchase_requisitions WHERE status = 'approved'")->fetchColumn();
-            $count = $pr;
-        } elseif ($role === 'ppic' || $role === 'produksi') {
-            $po = (int)$db->query("SELECT COUNT(*) FROM production_orders WHERE status IN ('draft', 'pending_approval', 'approved', 'waiting_material')")->fetchColumn();
-            $count = $po;
-        } elseif ($role === 'penjualan') {
-            $so = (int)$db->query("SELECT COUNT(*) FROM sales_orders WHERE status IN ('draft', 'pending_approval')")->fetchColumn();
-            $count = $so;
-        } elseif ($role === 'qc') {
-            $qc = (int)$db->query("SELECT COUNT(*) FROM qc_inspections WHERE result = 'pending'")->fetchColumn();
-            $count = $qc;
-        } elseif ($role === 'gudang') {
-            $gr = (int)$db->query("SELECT COUNT(*) FROM goods_receipts WHERE status = 'draft'")->fetchColumn();
-            $count = $gr;
-        }
-    } catch (Exception $e) {
-        // Abaikan jika query gagal agar tidak mengganggu rendering UI
-        $count = 0;
-    }
-
-    return $count;
 }
 

@@ -1,11 +1,12 @@
 <?php
 /**
- * Main Layout Header
+ * Main Shared Layout Header
  * PT Mayora Indah Tbk. - Sistem Informasi Akuntansi & Operasional
  */
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/helpers.php';
 require_once __DIR__ . '/csrf.php';
+require_once __DIR__ . '/../services/notification_service.php';
 
 $currentUser = currentUser();
 $currentPage = $_GET['page'] ?? 'dashboard';
@@ -16,10 +17,38 @@ $currentPage = $_GET['page'] ?? 'dashboard';
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?= isset($pageTitle) ? e($pageTitle) . ' - ' : '' ?>PT Mayora Indah Tbk.</title>
-    <!-- Google Fonts: Inter -->
+    <!-- Google Fonts: Inter as Primary Corporate Typography -->
     <link href="https://fonts.googleapis.com" rel="preconnect"/>
     <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
+    <!-- Tailwind CSS (with preflight disabled to prevent CSS conflicts with ERP standard forms/tables/buttons) -->
+    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+    <script>
+      tailwind.config = {
+        corePlugins: {
+          preflight: false,
+        },
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: ['Inter', '"Plus Jakarta Sans"', 'sans-serif'],
+            },
+            colors: {
+              mayora: {
+                red: '#EE2726',
+                lightRed: '#FFF2F2',
+                textDark: '#1E242B',
+                textMuted: '#687588',
+                borderLight: '#EDEDED',
+              }
+            }
+          }
+        }
+      }
+    </script>
+    <!-- Chart.js for Executive & Operational Dashboards Visualizations -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- Corporate CSS Stylesheet -->
     <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -30,9 +59,9 @@ $currentPage = $_GET['page'] ?? 'dashboard';
             <div class="bc">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
                 <a href="index.php?page=dashboard">Beranda</a>
-                <?php if (isset($breadcrumbCategory)): ?>
+                <?php if (isset($breadcrumbCategory) || isset($breadcrumbSection)): ?>
                     <span>/</span>
-                    <span style="color:#6b7280;"><?= e($breadcrumbCategory) ?></span>
+                    <span style="color:#6b7280;"><?= e($breadcrumbCategory ?? $breadcrumbSection) ?></span>
                 <?php endif; ?>
                 <?php if (isset($pageTitle) && $currentPage !== 'dashboard'): ?>
                     <span>/</span>

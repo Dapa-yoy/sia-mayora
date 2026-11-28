@@ -53,8 +53,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 // Accounting Journal: Debit Utang Usaha (2100), Kredit Persediaan Bahan Baku (1310) / Retur Pembelian
-                $accAP = JournalService::getAccountIdByCode('2100', $db) ?: 11;
-                $accRaw = JournalService::getAccountIdByCode('1310', $db) ?: 7;
+                $accAP = JournalService::requireAccountIdByCode(['2100', '2-1100'], $db);
+                $accRaw = JournalService::requireAccountIdByCode('1310', $db);
 
                 $suppName = $db->query("SELECT name FROM suppliers WHERE id = $supplierId")->fetchColumn() ?: 'Vendor';
 

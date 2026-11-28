@@ -176,10 +176,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                ->execute([':amount' => $totalAmount, ':cust_id' => $custId]);
 
             // Balanced Accounting Journal:
-            // Debit: Kas Kecil (ID 4) if cash, or Bank BCA Giro (ID 5) if bank/transfer/other
-            // Credit: Piutang Usaha Pelanggan Domestik (ID 8) = totalAmount
-            $debitAccId = ($paymentMethod === 'cash') ? 4 : 5;
-            $debitAccName = ($paymentMethod === 'cash') ? 'Kas Kecil' : 'Bank BCA Giro Operasional';
+            // Debit: Kas (1110 / 1100) if cash, or Bank BCA (1120) / Bank Mandiri (1130) if bank/transfer
+            // Credit: Piutang Usaha Pelanggan (1200) = totalAmount
+            if ($paymentMethod === 'cash') {
+                $debitAccId = JournalService::requireAccountIdByCode(['1110', '1100'], $db);
+                $debitAccName = 'Kas & Setara Kas';
+            } elseif (stripos($bankName, 'Mandiri') !== false) {
+                $debitAccId = JournalService::requireAccountIdByCode(['1130', '1100'], $db);
+                $debitAccName = 'Bank Mandiri Distribusi';
+            } else {
+                $debitAccId = JournalService::requireAccountIdByCode(['1120', '1100'], $db);
+                $debitAccName = 'Bank BCA Operasional';
+            }
+
+            $creditAccId = JournalService::requireAccountIdByCode('1200', $db);
 
             $journalLines = [
                 [
@@ -189,7 +199,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'credit'      => 0,
                 ],
                 [
-                    'account_id'  => 8, // Piutang Usaha
+                    'account_id'  => $creditAccId,
                     'description' => "Pelunasan Piutang Pelanggan {$receiptNumber}",
                     'debit'       => 0,
                     'credit'      => $totalAmount,

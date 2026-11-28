@@ -314,7 +314,7 @@ function enforcePageAccess($page) {
 
         case 'finance':
             if ($module === 'receiving_sales' && in_array($subpage, ['receivables', 'receipts', 'receipt_detail', 'receipt_create', 'invoices', 'invoice_detail', ''])) return true;
-            if ($module === 'expenditure_procurement' && in_array($subpage, ['invoices', 'invoice_detail', 'returns', 'payment_requests', 'payments', 'payment_create', ''])) return true;
+            if ($module === 'expenditure_procurement' && in_array($subpage, ['invoices', 'invoice_detail', 'invoice_create', 'returns', 'payment_requests', 'payments', 'payment_create', ''])) return true;
             if ($module === 'production' && in_array($subpage, ['hpp_summary', 'orders', 'order_detail', ''])) return true;
             if ($module === 'reports' && in_array($subpage, ['journals', 'index', ''])) return true;
             if ($module === 'hr_payroll' && in_array($subpage, ['approvals', 'salary_verification', 'terminations', 'reports', ''])) return true;

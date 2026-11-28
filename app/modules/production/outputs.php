@@ -1,119 +1,250 @@
 <?php
 /**
- * Modul Produksi: Hasil Produksi (Output) dan Catatan Scrap
- * Sistem Informasi Operasional Manufaktur dan Distribusi
+ * Modul Produksi: Input Realisasi Produksi, Hasil Selesai, & Scrap Afkir
+ * PT Mayora Indah Tbk. - Manufaktur & Distribusi
+ * Sesuai Acuan Desain: Input Data Realisasi Produksi (Produksi).png
  */
 
-$pageTitle = 'Hasil Produksi & Scrap';
+$pageTitle = 'Input Data Realisasi Produksi & Move Ticket';
 $breadcrumbCategory = 'Produksi';
 
 $db = getDbConnection();
 $user = currentUser();
 
-// Handle Void / Cancel Output
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_void_output'])) {
+$activeTab = $_GET['tab'] ?? 'input';
+$selectedPdoId = (int)($_GET['pdo_id'] ?? ($_POST['production_order_id'] ?? 0));
+$selectedPdo = null;
+
+// Ambil SPK yang sedang berjalan (In Progress atau Waiting QC)
+$runningOrders = $db->query("
+    SELECT pdo.*, i.name AS product_name, i.code AS product_code, u.name AS unit_name,
+           b.code AS bom_code, wm.name AS wh_mat_name, wo.name AS wh_out_name
+    FROM production_orders pdo
+    JOIN items i ON pdo.product_item_id = i.id
+    LEFT JOIN units u ON i.unit_id = u.id
+    LEFT JOIN boms b ON pdo.bom_id = b.id
+    JOIN warehouses wm ON pdo.warehouse_material_id = wm.id
+    JOIN warehouses wo ON pdo.warehouse_output_id = wo.id
+    WHERE pdo.status IN ('in_progress', 'waiting_qc', 'approved')
+    ORDER BY CASE WHEN pdo.status = 'in_progress' THEN 1 ELSE 2 END, pdo.id DESC
+")->fetchAll();
+
+if ($selectedPdoId <= 0 && !empty($runningOrders)) {
+    $selectedPdoId = (int)$runningOrders[0]['id'];
+}
+
+if ($selectedPdoId > 0) {
+    $stmtPdo = $db->prepare("
+        SELECT pdo.*, i.name AS product_name, i.code AS product_code, i.cost_price, u.name AS unit_name,
+               b.code AS bom_code, wm.name AS wh_mat_name, wo.name AS wh_out_name
+        FROM production_orders pdo
+        JOIN items i ON pdo.product_item_id = i.id
+        LEFT JOIN units u ON i.unit_id = u.id
+        LEFT JOIN boms b ON pdo.bom_id = b.id
+        JOIN warehouses wm ON pdo.warehouse_material_id = wm.id
+        JOIN warehouses wo ON pdo.warehouse_output_id = wo.id
+        WHERE pdo.id = :id
+    ");
+    $stmtPdo->execute([':id' => $selectedPdoId]);
+    $selectedPdo = $stmtPdo->fetch();
+}
+
+$allMachines = $db->query("SELECT * FROM machines WHERE status = 'active' ORDER BY id ASC")->fetchAll();
+
+$errors = [];
+
+// Handle Submit Realisasi Output
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_realization'])) {
     requireCsrf();
 
-    $outputId = (int)($_POST['output_id'] ?? 0);
-    $reason = trim($_POST['void_reason'] ?? '');
+    $pdoId       = (int)($_POST['production_order_id'] ?? 0);
+    $outputDate  = trim($_POST['output_date'] ?? date('Y-m-d'));
+    $shift       = trim($_POST['shift'] ?? 'Shift 1 (07:00 - 15:00)');
+    $machineName = trim($_POST['machine_name'] ?? '');
+    $qtyGood     = parseDecimal($_POST['qty_good'] ?? 0);
+    $qtyScrap    = parseDecimal($_POST['qty_scrap'] ?? 0);
+    $defectCat   = trim($_POST['defect_category'] ?? 'Gosong / Suhu Oven');
+    $defectNotes = trim($_POST['defect_notes'] ?? '');
+    $disposition = trim($_POST['scrap_disposition'] ?? 'Daur Ulang Pakan Ternak');
+    $binLocation = trim($_POST['bin_location'] ?? 'Rak A-04');
+    $batchNumber = trim($_POST['batch_number'] ?? '');
+    $expiryDate  = trim($_POST['expiry_date'] ?? date('Y-m-d', strtotime('+1 year')));
 
-    if ($outputId <= 0 || empty($reason)) {
-        setFlash('error', 'ID hasil produksi dan alasan pembatalan wajib diisi.');
-        header('Location: index.php?page=production/outputs');
-        exit;
+    if (!$selectedPdo || $selectedPdo['id'] != $pdoId) {
+        $errors[] = 'Data Perintah Produksi tidak valid.';
+    }
+    if ($qtyGood <= 0 && $qtyScrap <= 0) {
+        $errors[] = 'Kuantitas produk lolos standar (good) atau scrap harus lebih dari 0.';
     }
 
-    try {
+    if (empty($errors)) {
         $db->beginTransaction();
+        try {
+            // 1. Simpan ke production_outputs
+            $stmtOut = $db->prepare("
+                INSERT INTO production_outputs 
+                (production_order_id, output_date, qty_good, qty_scrap, qc_inspection_id, warehouse_id, notes, status, created_by, created_at)
+                VALUES 
+                (:pdo_id, :odate, :good, :scrap, NULL, :wh_id, :notes, 'passed', :uid, NOW())
+            ");
+            $outNotes = "Shift: {$shift} | Mesin: {$machineName} | Lokasi: {$binLocation}";
+            $stmtOut->execute([
+                ':pdo_id' => $pdoId,
+                ':odate'  => $outputDate,
+                ':good'   => $qtyGood,
+                ':scrap'  => $qtyScrap,
+                ':wh_id'  => $selectedPdo['warehouse_output_id'],
+                ':notes'  => $outNotes,
+                ':uid'    => $user['id'],
+            ]);
+            $outputId = $db->lastInsertId();
 
-        $stmtOut = $db->prepare("
-            SELECT po.*, pdo.po_number, pdo.product_item_id 
-            FROM production_outputs po
-            JOIN production_orders pdo ON po.production_order_id = pdo.id
-            WHERE po.id = :id FOR UPDATE
-        ");
-        $stmtOut->execute([':id' => $outputId]);
-        $out = $stmtOut->fetch();
+            // 2. Jika ada scrap, catat ke scrap_records
+            if ($qtyScrap > 0) {
+                $fullScrapReason = "[Kategori: {$defectCat}] [Disposisi: {$disposition}] " . ($defectNotes !== '' ? $defectNotes : 'Produk cacat mesin');
+                $stmtScrap = $db->prepare("
+                    INSERT INTO scrap_records 
+                    (production_order_id, production_output_id, item_id, qty, reason, scrap_date, created_by, created_at)
+                    VALUES 
+                    (:pdo_id, :out_id, :item_id, :qty, :reason, :sdate, :uid, NOW())
+                ");
+                $stmtScrap->execute([
+                    ':pdo_id'  => $pdoId,
+                    ':out_id'  => $outputId,
+                    ':item_id' => $selectedPdo['product_item_id'],
+                    ':qty'     => $qtyScrap,
+                    ':reason'  => $fullScrapReason,
+                    ':sdate'   => $outputDate,
+                    ':uid'     => $user['id'],
+                ]);
+            }
 
-        if (!$out) {
-            throw new Exception('Data hasil produksi tidak ditemukan.');
-        }
+            // 3. Tambah stok barang jadi secara atomik
+            if ($qtyGood > 0) {
+                InventoryService::addStock(
+                    $selectedPdo['product_item_id'],
+                    $selectedPdo['warehouse_output_id'],
+                    $qtyGood,
+                    'production_output',
+                    $outputId,
+                    $selectedPdo['po_number'],
+                    "Realisasi output selesai SPK {$selectedPdo['po_number']} ({$shift})",
+                    $user['id'],
+                    $db
+                );
 
-        if ($out['status'] !== 'passed') {
-            throw new Exception("Hasil produksi tidak dapat dibatalkan karena statusnya '{$out['status']}'.");
-        }
+                // Buat Batch FEFO
+                if (empty($batchNumber)) {
+                    $batchNumber = sprintf('BATCH-FG-%s-%s', date('Ymd'), str_pad((string)$outputId, 3, '0', STR_PAD_LEFT));
+                }
 
-        // 1. Deduct finished goods stock atomically
-        if ((float)$out['qty_good'] > 0) {
-            InventoryService::reduceStock(
-                $out['product_item_id'],
-                $out['warehouse_id'],
-                (float)$out['qty_good'],
-                'production_output_cancel',
-                $outputId,
-                $out['po_number'],
-                "Pembatalan output produksi ({$out['po_number']}): {$reason}",
-                $user['id'],
-                $db
-            );
-        }
+                $stmtBatch = $db->prepare("
+                    INSERT INTO product_batches 
+                    (batch_number, item_id, warehouse_id, production_order_id, initial_qty, current_qty, production_date, expiry_date, status, created_at)
+                    VALUES 
+                    (:bnum, :item_id, :wh_id, :pdo_id, :init_qty, :cur_qty, :pdate, :edate, 'active', NOW())
+                    ON DUPLICATE KEY UPDATE current_qty = current_qty + :cur_qty_upd, updated_at = NOW()
+                ");
+                $stmtBatch->execute([
+                    ':bnum'         => $batchNumber,
+                    ':item_id'      => $selectedPdo['product_item_id'],
+                    ':wh_id'        => $selectedPdo['warehouse_output_id'],
+                    ':pdo_id'       => $pdoId,
+                    ':init_qty'     => $qtyGood,
+                    ':cur_qty'      => $qtyGood,
+                    ':pdate'        => $outputDate,
+                    ':edate'        => $expiryDate,
+                    ':cur_qty_upd'  => $qtyGood,
+                ]);
 
-        // 2. Revert production order actuals & set status back to in_progress
-        $db->prepare("
-            UPDATE production_orders 
-            SET actual_qty = GREATEST(0, actual_qty - :good),
-                scrap_qty = GREATEST(0, scrap_qty - :scrap),
-                status = 'in_progress',
-                actual_end = NULL,
-                updated_at = NOW(),
-                updated_by = :uid
-            WHERE id = :pdo_id
-        ")->execute([
-            ':good'   => $out['qty_good'],
-            ':scrap'  => $out['qty_scrap'],
-            ':uid'    => $user['id'],
-            ':pdo_id' => $out['production_order_id'],
-        ]);
+                // Buat Move Ticket Serah Terima Barang Jadi
+                $moveTicketNum = generateDocNumber('MT', 'move_tickets', 'ticket_number');
+                $stmtMt = $db->prepare("
+                    INSERT INTO move_tickets 
+                    (ticket_number, production_order_id, from_station, to_station, qty_moved, moved_by, moved_at, status, notes, created_at)
+                    VALUES 
+                    (:tnum, :pdo_id, 'Lantai Manufaktur / Packing', 'Gudang Barang Jadi (WH-FG-01)', :qty, :uid, NOW(), 'transferred', :notes, NOW())
+                ");
+                $stmtMt->execute([
+                    ':tnum'   => $moveTicketNum,
+                    ':pdo_id' => $pdoId,
+                    ':qty'    => $qtyGood,
+                    ':uid'    => $user['id'],
+                    ':notes'  => "Batch: {$batchNumber} | Lokasi Rak: {$binLocation}",
+                ]);
+            }
 
-        // 3. Reverse Journal Entry
-        JournalService::reverseEntryByRef(
-            'production_order',
-            $out['production_order_id'],
-            "Pembatalan hasil output SPK {$out['po_number']}: {$reason}",
-            $user['id'],
-            $db
-        );
+            // 4. Update akumulasi actual_qty & scrap_qty di production_orders
+            $newActual = (float)$selectedPdo['actual_qty'] + $qtyGood;
+            $newScrap  = (float)$selectedPdo['scrap_qty'] + $qtyScrap;
+            $newStatus = ($newActual >= (float)$selectedPdo['target_qty']) ? 'completed' : 'in_progress';
 
-        // 4. Update output status to failed
-        $db->prepare("
-            UPDATE production_outputs 
-            SET status = 'failed', notes = CONCAT_WS(' | Dibatalkan: ', notes, :reason), updated_at = NOW(), updated_by = :uid 
-            WHERE id = :id
-        ")->execute([
-            ':reason' => $reason,
-            ':uid'    => $user['id'],
-            ':id'     => $outputId,
-        ]);
+            $stmtUpdPdo = $db->prepare("
+                UPDATE production_orders 
+                SET actual_qty = :act, scrap_qty = :scrap, status = :status, actual_end = IF(:status = 'completed', CURDATE(), actual_end),
+                    updated_at = NOW(), updated_by = :uid
+                WHERE id = :id
+            ");
+            $stmtUpdPdo->execute([
+                ':act'    => $newActual,
+                ':scrap'  => $newScrap,
+                ':status' => $newStatus,
+                ':uid'    => $user['id'],
+                ':id'     => $pdoId,
+            ]);
 
-        // 5. Clean up scrap records associated with this output
-        $db->prepare("DELETE FROM scrap_records WHERE production_output_id = :id")->execute([':id' => $outputId]);
+            // 5. Jurnal Akuntansi Double-Entry Manufaktur
+            $unitCost = (float)($selectedPdo['cost_price'] > 0 ? $selectedPdo['cost_price'] : 34850);
+            $totalGoodCost  = $qtyGood * $unitCost;
+            $totalScrapCost = $qtyScrap * $unitCost;
 
-        logAudit($user['id'], 'cancel', 'production_outputs', $outputId, ['status' => 'passed'], [
-            'status' => 'failed',
-            'reason' => $reason,
-        ]);
+            if ($totalGoodCost > 0) {
+                JournalService::recordEntry(
+                    'production_order',
+                    $pdoId,
+                    $selectedPdo['po_number'],
+                    $outputDate,
+                    "Penyelesaian output barang jadi SPK {$selectedPdo['po_number']} ({$qtyGood} {$selectedPdo['unit_name']})",
+                    [
+                        ['account_code' => '1-1330', 'debit' => $totalGoodCost, 'credit' => 0, 'desc' => 'Persediaan Barang Jadi (Finished Goods)'],
+                        ['account_code' => '1-1320', 'debit' => 0, 'credit' => $totalGoodCost, 'desc' => 'Barang Dalam Proses (WIP) Selesai'],
+                    ],
+                    $user['id'],
+                    $db
+                );
+            }
 
-        $db->commit();
-        setFlash('success', "Hasil produksi SPK {$out['po_number']} berhasil dibatalkan. Stok barang jadi di gudang telah dikurangi dan jurnal telah dibalik.");
-        header('Location: index.php?page=production/outputs');
-        exit;
-    } catch (Exception $e) {
-        if ($db->inTransaction()) {
+            if ($totalScrapCost > 0) {
+                JournalService::recordEntry(
+                    'scrap_loss',
+                    $outputId,
+                    $selectedPdo['po_number'],
+                    $outputDate,
+                    "Beban produk rusak/scrap SPK {$selectedPdo['po_number']} ({$qtyScrap} unit)",
+                    [
+                        ['account_code' => '5-5300', 'debit' => $totalScrapCost, 'credit' => 0, 'desc' => 'Beban Kerugian Produk Rusak / Afkir (Scrap Expense)'],
+                        ['account_code' => '1-1320', 'debit' => 0, 'credit' => $totalScrapCost, 'desc' => 'Barang Dalam Proses (WIP) Cacat'],
+                    ],
+                    $user['id'],
+                    $db
+                );
+            }
+
+            logAudit($user['id'], 'output_realization', 'production_orders', $pdoId, null, [
+                'good'     => $qtyGood,
+                'scrap'    => $qtyScrap,
+                'batch'    => $batchNumber,
+                'status'   => $newStatus,
+            ]);
+
+            $db->commit();
+            setFlash('success', "Data realisasi produksi {$selectedPdo['po_number']} berhasil dicatat! Lolos Standar: " . number_format($qtyGood) . " {$selectedPdo['unit_name']}, Scrap: " . number_format($qtyScrap) . ". Batch: {$batchNumber}.");
+            header('Location: index.php?page=production/outputs&tab=good');
+            exit;
+        } catch (Exception $e) {
             $db->rollBack();
+            $errors[] = 'Gagal menyimpan realisasi produksi: ' . $e->getMessage();
         }
-        setFlash('error', 'Gagal membatalkan hasil produksi: ' . $e->getMessage());
-        header('Location: index.php?page=production/outputs');
-        exit;
     }
 }
 
@@ -128,7 +259,7 @@ $outputs = $db->query("
     JOIN warehouses w ON po.warehouse_id = w.id
     LEFT JOIN users usr ON po.created_by = usr.id
     ORDER BY po.id DESC
-    LIMIT 15
+    LIMIT 20
 ")->fetchAll();
 
 // Fetch Scrap Records
@@ -140,210 +271,512 @@ $scraps = $db->query("
     LEFT JOIN units u ON i.unit_id = u.id
     LEFT JOIN users usr ON sr.created_by = usr.id
     ORDER BY sr.id DESC
-    LIMIT 15
+    LIMIT 20
 ")->fetchAll();
 
 include __DIR__ . '/../../includes/header.php';
 ?>
 
-<div class="page-header">
+<style>
+.tab-nav-container {
+    display: flex;
+    gap: 8px;
+    border-bottom: 2px solid #e2e8f0;
+    margin-bottom: 24px;
+}
+.tab-nav-item {
+    padding: 10px 18px;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #64748b;
+    text-decoration: none;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -2px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    transition: all 0.15s ease;
+}
+.tab-nav-item:hover { color: #EE2726; }
+.tab-nav-item.active { color: #EE2726; border-bottom-color: #EE2726; }
+
+.realization-card {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    margin-bottom: 20px;
+    overflow: hidden;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+}
+.realization-header {
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+    padding: 14px 18px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+.realization-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #1e293b;
+    margin: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.realization-body {
+    padding: 18px;
+}
+.yield-metric-box {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 14px 18px;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 16px;
+    text-align: center;
+}
+@media (max-width: 768px) {
+    .yield-metric-box { grid-template-columns: repeat(2, 1fr); }
+}
+</style>
+
+<!-- Header & Breadcrumb -->
+<div class="page-header" style="margin-bottom: 18px;">
     <div>
-        <h1 class="page-title">Hasil Produksi Selesai & Pencatatan Scrap</h1>
-        <div class="page-subtitle">Siklus Produksi &bull; Pemisahan Ketat Barang Jadi Siap Jual vs Produk Gagal / Afkir</div>
-    </div>
-    <div class="page-actions">
-        <?php if (hasRole(['Administrator', 'admin', 'Supervisor/Manajer', 'Supervisor / Manajer', 'manajer', 'manager', 'Petugas Produksi', 'produksi', 'ppic'])): ?>
-            <a href="index.php?page=production/orders" class="btn btn-secondary">&laquo; Kembali ke SPK</a>
-        <?php else: ?>
-            <a href="index.php?page=dashboard" class="btn btn-secondary">&laquo; Kembali ke Dashboard</a>
-        <?php endif; ?>
-    </div>
-</div>
-
-<div class="card">
-    <div class="card-header">
-        <span class="card-title">Barang Jadi Lulus Uji Mutu (Masuk Persediaan Gudang)</span>
-    </div>
-    <div class="table-responsive">
-        <table class="table table-striped">
-            <thead>
-                <tr>
-                    <th>Ref. Perintah Produksi</th>
-                    <th>Tanggal Output</th>
-                    <th>Produk Jadi</th>
-                    <th class="text-right">Kuantitas Lolos</th>
-                    <th>Gudang Penyimpanan</th>
-                    <th>Petugas Pencatat</th>
-                    <th class="text-center">Status</th>
-                    <th class="text-center">Aksi</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php if (empty($outputs)): ?>
-                    <tr><td colspan="8" class="text-center" style="padding: 20px; color: var(--text-muted);">Belum ada hasil barang jadi.</td></tr>
-                <?php else: ?>
-                    <?php foreach ($outputs as $out): ?>
-                        <tr>
-                            <td><a href="index.php?page=production/order_detail&id=<?= $out['production_order_id'] ?>"><strong><?= e($out['po_number']) ?></strong></a></td>
-                            <td><?= formatDate($out['output_date']) ?></td>
-                            <td>
-                                <strong><?= e($out['product_name']) ?></strong><br>
-                                <code><?= e($out['product_code']) ?></code>
-                            </td>
-                            <td class="text-right font-weight-bold" style="color: var(--success); font-size: 13.5px;">
-                                <?= formatNumber($out['qty_good']) ?> <?= e($out['unit_name']) ?>
-                            </td>
-                            <td><?= e($out['warehouse_name']) ?></td>
-                            <td><?= e($out['recorder_name'] ?: 'Sistem') ?></td>
-                            <td class="text-center"><?= getStatusBadge($out['status']) ?></td>
-                            <td class="text-center" style="white-space:nowrap;">
-                                <button type="button" class="btn btn-sm btn-secondary btn-detail-output"
-                                    data-id="<?= $out['id'] ?>"
-                                    data-po="<?= e($out['po_number']) ?>"
-                                    data-prod="<?= e($out['product_name']) ?> (<?= e($out['product_code']) ?>)"
-                                    data-date="<?= formatDate($out['output_date']) ?>"
-                                    data-good="<?= formatNumber($out['qty_good']) ?> <?= e($out['unit_name']) ?>"
-                                    data-scrap="<?= formatNumber($out['qty_scrap']) ?>"
-                                    data-wh="<?= e($out['warehouse_name']) ?>"
-                                    data-rec="<?= e($out['recorder_name'] ?: 'Sistem') ?>"
-                                    data-notes="<?= e($out['notes'] ?: '-') ?>"
-                                    data-status="<?= e($out['status']) ?>">
-                                    Detail
-                                </button>
-                                <?php if ($out['status'] === 'passed'): ?>
-                                    <button type="button" class="btn btn-sm btn-danger btn-void-output"
-                                        data-id="<?= $out['id'] ?>"
-                                        data-po="<?= e($out['po_number']) ?>"
-                                        data-good="<?= formatNumber($out['qty_good']) ?> <?= e($out['unit_name']) ?>">
-                                        Batalkan / Void
-                                    </button>
-                                <?php endif; ?>
-                            </td>
-                        </tr>
-                    <?php endforeach; ?>
-                <?php endif; ?>
-            </tbody>
-        </table>
-    </div>
-</div>
-
-<div class="card" style="border-left: 4px solid var(--danger);">
-    <div class="card-header">
-        <span class="card-title">Catatan Produk Gagal, Remuk, & Afkir (Scrap Records)</span>
-    </div>
-    <div class="table-responsive">
-        <table class="table">
-            <thead>
-                <tr>
-                    <th>Ref. SPK Produksi</th>
-                    <th>Tanggal Kerusakan</th>
-                    <th>Item Bahan / Produk</th>
-                    <th class="text-right">Kuantitas Scrap</th>
-                    <th>Alasan Kegagalan / Kerusakan</th>
-                    <th>Pencatat</th>
-                    <th class="text-center">Status Saldo</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php if (empty($scraps)): ?>
-                    <tr><td colspan="7" class="text-center" style="padding: 20px; color: var(--text-muted);">Tidak ada catatan scrap produksi.</td></tr>
-                <?php else: ?>
-                    <?php foreach ($scraps as $sc): ?>
-                        <tr>
-                            <td><a href="index.php?page=production/order_detail&id=<?= $sc['production_order_id'] ?>"><strong><?= e($sc['po_number']) ?></strong></a></td>
-                            <td><?= formatDate($sc['scrap_date']) ?></td>
-                            <td><?= e($sc['item_name']) ?></td>
-                            <td class="text-right font-weight-bold" style="color: var(--danger);">
-                                <?= formatNumber($sc['qty']) ?> <?= e($sc['unit_name']) ?>
-                            </td>
-                            <td><?= e($sc['reason']) ?></td>
-                            <td><?= e($sc['recorder_name'] ?: 'Sistem') ?></td>
-                            <td class="text-center">
-                                <span class="badge badge-danger">Tidak Masuk Stok</span>
-                            </td>
-                        </tr>
-                    <?php endforeach; ?>
-                <?php endif; ?>
-            </tbody>
-        </table>
-    </div>
-</div>
-
-<!-- Modal Detail Output -->
-<div id="modalDetailOutput" class="modal" style="display:none; position:fixed; z-index:1000; left:0; top:0; width:100%; height:100%; background-color:rgba(0,0,0,0.5); align-items:center; justify-content:center;">
-    <div class="modal-content" style="background:#fff; border-radius:8px; max-width:550px; width:90%; padding:24px; box-shadow:0 4px 20px rgba(0,0,0,0.2);">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px; border-bottom:1px solid #e2e8f0; padding-bottom:10px;">
-            <h3 style="margin:0;">Detail Hasil Produksi (Output)</h3>
-            <button type="button" style="background:none; border:none; font-size:20px; cursor:pointer;" onclick="document.getElementById('modalDetailOutput').style.display='none'">&times;</button>
+        <div style="font-size: 12px; font-weight: 600; color: #64748b; margin-bottom: 4px;">
+            <span>Produksi</span> &nbsp;/&nbsp; 
+            <span>Eksekusi Produksi</span> &nbsp;/&nbsp; 
+            <span style="color: #EE2726;">Input Realisasi Produksi</span>
         </div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; font-size:13.5px; margin-bottom:15px;">
-            <div><strong>Ref. SPK:</strong> <span id="dtOutPo"></span></div>
-            <div><strong>Tanggal Output:</strong> <span id="dtOutDate"></span></div>
-            <div style="grid-column:1/-1;"><strong>Produk Jadi:</strong> <span id="dtOutProd"></span></div>
-            <div><strong>Hasil Lolos (Good):</strong> <span id="dtOutGood" style="color:var(--success); font-weight:700;"></span></div>
-            <div><strong>Afkir / Scrap:</strong> <span id="dtOutScrap" style="color:var(--danger); font-weight:700;"></span></div>
-            <div><strong>Gudang Masuk:</strong> <span id="dtOutWh"></span></div>
-            <div><strong>Petugas Pencatat:</strong> <span id="dtOutRec"></span></div>
-            <div style="grid-column:1/-1;"><strong>Status Output:</strong> <span id="dtOutStatus"></span></div>
-            <div style="grid-column:1/-1;"><strong>Catatan Tambahan:</strong> <span id="dtOutNotes"></span></div>
-        </div>
-        <div style="display:flex; justify-content:flex-end;">
-            <button type="button" class="btn btn-secondary" onclick="document.getElementById('modalDetailOutput').style.display='none'">Tutup</button>
+        <h1 class="page-title" style="font-size: 22px; font-weight: 800; color: #0f172a; margin: 0;">
+            Input Data Realisasi Produksi &amp; Move Ticket
+        </h1>
+        <div class="page-subtitle" style="font-size: 13px; color: #64748b; margin-top: 4px;">
+            Pencatatan batch hasil produksi aktual, pemilahan produk lolos standar (good), produk cacat/afkir (scrap), dan serah terima ke gudang barang jadi
         </div>
     </div>
+    <div class="page-actions" style="display: flex; gap: 8px;">
+        <a href="index.php?page=production/orders" class="btn btn-secondary" style="font-size: 13px; font-weight: 600;">
+            &laquo; Kembali ke SPK
+        </a>
+    </div>
 </div>
 
-<!-- Modal Void Output -->
-<div id="modalVoidOutput" class="modal" style="display:none; position:fixed; z-index:1000; left:0; top:0; width:100%; height:100%; background-color:rgba(0,0,0,0.5); align-items:center; justify-content:center;">
-    <div class="modal-content" style="background:#fff; border-radius:8px; max-width:480px; width:90%; padding:24px; box-shadow:0 4px 20px rgba(0,0,0,0.2);">
-        <h3 style="margin-top:0; color:var(--danger);">Pembatalan Hasil Produksi (Void Output)</h3>
-        <p style="color:var(--text-muted); font-size:14px;">
-            Anda akan membatalkan penyelesaian output untuk SPK <strong id="voidOutPo"></strong> sebesar <strong id="voidOutGood"></strong>.
-            Stok barang jadi akan <strong>otomatis dikurangi kembali</strong> dan voucher jurnal akuntansi akan <strong>dibalik (reversed)</strong>.
-        </p>
-        <form action="index.php?page=production/outputs" method="POST">
+<?php if (!empty($errors)): ?>
+    <div class="alert alert-danger" style="border-radius: 8px; margin-bottom: 20px;">
+        <strong>Perhatian:</strong>
+        <ul style="margin-left: 20px; margin-top: 4px; font-size: 13px;">
+            <?php foreach ($errors as $err): ?>
+                <li><?= e($err) ?></li>
+            <?php endforeach; ?>
+        </ul>
+    </div>
+<?php endif; ?>
+
+<!-- Tab Navigation Bar -->
+<div class="tab-nav-container">
+    <a href="index.php?page=production/outputs&tab=input" class="tab-nav-item <?= $activeTab === 'input' ? 'active' : '' ?>">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+        Form Input Realisasi Batch
+    </a>
+    <a href="index.php?page=production/outputs&tab=good" class="tab-nav-item <?= $activeTab === 'good' ? 'active' : '' ?>">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+        Barang Jadi Selesai (Good)
+        <span style="font-size: 11px; background: #dcfce7; color: #166534; padding: 2px 7px; border-radius: 9999px;">
+            <?= count($outputs) ?>
+        </span>
+    </a>
+    <a href="index.php?page=production/outputs&tab=scrap" class="tab-nav-item <?= $activeTab === 'scrap' ? 'active' : '' ?>">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+        Catatan Scrap &amp; Afkir
+        <span style="font-size: 11px; background: #fee2e2; color: #991b1b; padding: 2px 7px; border-radius: 9999px;">
+            <?= count($scraps) ?>
+        </span>
+    </a>
+</div>
+
+<!-- ============================================== -->
+<!-- TAB 1: FORM INPUT REALISASI PRODUKSI           -->
+<!-- ============================================== -->
+<?php if ($activeTab === 'input'): ?>
+
+    <!-- Step 1: Pilih SPK Terkait -->
+    <div class="card" style="margin-bottom: 20px;">
+        <div class="card-header" style="background: #f8fafc; padding: 12px 18px;">
+            <span class="card-title" style="font-size: 13.5px; font-weight: 700; color: #1e293b;">
+                Pilih Perintah Produksi (SPK) yang Sedang Berjalan
+            </span>
+        </div>
+        <div class="card-body" style="padding: 16px 18px;">
+            <form action="index.php" method="GET" style="display: flex; gap: 12px; align-items: center; margin: 0;">
+                <input type="hidden" name="page" value="production/outputs">
+                <input type="hidden" name="tab" value="input">
+                <div style="flex: 1;">
+                    <select name="pdo_id" class="form-control" style="font-size: 13.5px; font-weight: 600;" onchange="this.form.submit()">
+                        <option value="">-- Pilih SPK yang Sedang Diproduksi --</option>
+                        <?php foreach ($runningOrders as $ro): ?>
+                            <option value="<?= $ro['id'] ?>" <?= ($selectedPdo && $selectedPdo['id'] == $ro['id']) ? 'selected' : '' ?>>
+                                <?= e($ro['po_number']) ?> &bull; <?= e($ro['product_name']) ?> (Target: <?= number_format($ro['target_qty']) ?> <?= e($ro['unit_name']) ?>) [<?= strtoupper($ro['status']) ?>]
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <button type="submit" class="btn btn-secondary" style="font-size: 13px; font-weight: 600;">
+                    Muat Data SPK
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <?php if ($selectedPdo): ?>
+        
+        <form action="index.php?page=production/outputs&tab=input&pdo_id=<?= $selectedPdo['id'] ?>" method="POST">
             <?= csrfField() ?>
-            <input type="hidden" name="action_void_output" value="1">
-            <input type="hidden" name="output_id" id="voidOutId">
-            <div class="form-group" style="margin-bottom:16px;">
-                <label class="form-label required">Alasan Pembatalan Output</label>
-                <textarea name="void_reason" class="form-control" rows="3" placeholder="Contoh: Kesalahan input kuantitas batch / penolakan uji lab lanjutan" required></textarea>
+            <input type="hidden" name="submit_realization" value="1">
+            <input type="hidden" name="production_order_id" value="<?= $selectedPdo['id'] ?>">
+
+            <!-- Card 1: Informasi SPK & Shift Operasional -->
+            <div class="realization-card">
+                <div class="realization-header">
+                    <h3 class="realization-title">
+                        <svg width="18" height="18" fill="none" stroke="#64748b" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                        Informasi SPK &amp; Shift Pelaksanaan
+                    </h3>
+                    <span style="font-size: 11.5px; font-weight: 700; color: #1e40af; background: #dbeafe; padding: 2px 8px; border-radius: 4px;">
+                        Target SPK: <?= number_format($selectedPdo['target_qty']) ?> <?= e($selectedPdo['unit_name']) ?>
+                    </span>
+                </div>
+                <div class="realization-body">
+                    <div class="form-row">
+                        <div class="col-md-3">
+                            <div class="form-group">
+                                <label class="form-label required" style="font-size: 12px; font-weight: 600;">Tanggal Realisasi Output</label>
+                                <input type="date" name="output_date" class="form-control" value="<?= date('Y-m-d') ?>" required>
+                            </div>
+                        </div>
+                        <div class="col-md-3">
+                            <div class="form-group">
+                                <label class="form-label required" style="font-size: 12px; font-weight: 600;">Shift Kerja</label>
+                                <select name="shift" class="form-control">
+                                    <option value="Shift 1 (07:00 - 15:00)">Shift 1 (07:00 - 15:00)</option>
+                                    <option value="Shift 2 (15:00 - 23:00)">Shift 2 (15:00 - 23:00)</option>
+                                    <option value="Shift 3 (23:00 - 07:00)">Shift 3 (23:00 - 07:00)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="col-md-3">
+                            <div class="form-group">
+                                <label class="form-label required" style="font-size: 12px; font-weight: 600;">Lini / Mesin Eksekusi</label>
+                                <select name="machine_name" class="form-control" required>
+                                    <?php foreach ($allMachines as $m): ?>
+                                        <option value="<?= e($m['name']) ?>"><?= e($m['name']) ?> (<?= e($m['location']) ?>)</option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="col-md-3">
+                            <div class="form-group">
+                                <label class="form-label" style="font-size: 12px; font-weight: 600;">Supervisor / Operator</label>
+                                <input type="text" class="form-control" value="<?= e($user['full_name']) ?>" readonly style="background:#f8fafc;">
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </div>
-            <div style="display:flex; justify-content:flex-end; gap:10px;">
-                <button type="button" class="btn btn-secondary" onclick="document.getElementById('modalVoidOutput').style.display='none'">Tutup</button>
-                <button type="submit" class="btn btn-danger">Batalkan &amp; Revert Jurnal</button>
+
+            <!-- Card 2: Kuantitas Output & Scrap -->
+            <div class="realization-card">
+                <div class="realization-header">
+                    <h3 class="realization-title">
+                        <svg width="18" height="18" fill="none" stroke="#64748b" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+                        Realisasi Kuantitas Output (Good vs Scrap)
+                    </h3>
+                </div>
+                <div class="realization-body">
+                    <div class="form-row">
+                        <div class="col-md-6">
+                            <div class="form-group">
+                                <label class="form-label required" style="font-size: 13px; font-weight: 700; color: #166534;">
+                                    Kuantitas Produk Lolos Standar (Good Output)
+                                </label>
+                                <div style="display: flex; gap: 8px;">
+                                    <input type="number" id="inputQtyGood" name="qty_good" class="form-control" style="font-weight: 800; font-size: 16px; color: #15803d;" value="<?= max(0, (float)$selectedPdo['target_qty'] - (float)$selectedPdo['actual_qty']) ?>" min="0" step="any" oninput="calculateYield();" required>
+                                    <span class="btn btn-secondary" style="font-weight: 600; cursor: default; background: #f1f5f9;">
+                                        <?= e($selectedPdo['unit_name']) ?>
+                                    </span>
+                                </div>
+                                <div style="font-size: 11px; color: #64748b; margin-top: 4px;">Produk jadi siap serah terima ke gudang utama</div>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="form-group">
+                                <label class="form-label" style="font-size: 13px; font-weight: 700; color: #991b1b;">
+                                    Kuantitas Produk Cacat / Afkir (Scrap)
+                                </label>
+                                <div style="display: flex; gap: 8px;">
+                                    <input type="number" id="inputQtyScrap" name="qty_scrap" class="form-control" style="font-weight: 800; font-size: 16px; color: #dc2626;" value="0" min="0" step="any" oninput="calculateYield();">
+                                    <span class="btn btn-secondary" style="font-weight: 600; cursor: default; background: #f1f5f9;">
+                                        <?= e($selectedPdo['unit_name']) ?>
+                                    </span>
+                                </div>
+                                <div style="font-size: 11px; color: #64748b; margin-top: 4px;">Produk gagal spesifikasi / afkir mesin</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Panel Metrik Yield & Scrap Rate -->
+                    <div class="yield-metric-box">
+                        <div>
+                            <div style="font-size: 11px; font-weight: 600; color: #64748b;">Target Rencana SPK</div>
+                            <div style="font-size: 16px; font-weight: 800; color: #0f172a; margin-top: 2px;">
+                                <?= number_format($selectedPdo['target_qty']) ?> <?= e($selectedPdo['unit_name']) ?>
+                            </div>
+                        </div>
+                        <div>
+                            <div style="font-size: 11px; font-weight: 600; color: #64748b;">Total Diproses Batch Ini</div>
+                            <div id="metricTotalProcessed" style="font-size: 16px; font-weight: 800; color: #0f172a; margin-top: 2px;">
+                                <?= number_format($selectedPdo['target_qty']) ?> <?= e($selectedPdo['unit_name']) ?>
+                            </div>
+                        </div>
+                        <div>
+                            <div style="font-size: 11px; font-weight: 600; color: #166534;">Tingkat Efisiensi (Yield)</div>
+                            <div id="metricYieldPct" style="font-size: 16px; font-weight: 800; color: #16a34a; margin-top: 2px;">
+                                100.0%
+                            </div>
+                        </div>
+                        <div>
+                            <div style="font-size: 11px; font-weight: 600; color: #991b1b;">Tingkat Cacat (Scrap Rate)</div>
+                            <div id="metricScrapPct" style="font-size: 16px; font-weight: 800; color: #dc2626; margin-top: 2px;">
+                                0.0%
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </div>
+
+            <!-- Card 3: Klasifikasi Penyebab Scrap / Defect -->
+            <div class="realization-card">
+                <div class="realization-header">
+                    <h3 class="realization-title">
+                        <svg width="18" height="18" fill="none" stroke="#64748b" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+                        Klasifikasi Cacat &amp; Disposisi Scrap (Jika Ada)
+                    </h3>
+                </div>
+                <div class="realization-body">
+                    <div class="form-row">
+                        <div class="col-md-4">
+                            <div class="form-group">
+                                <label class="form-label" style="font-size: 12px; font-weight: 600;">Kategori Penyebab Defect</label>
+                                <select name="defect_category" class="form-control">
+                                    <option value="Gosong / Suhu Oven Terlalu Tinggi">Gosong / Suhu Oven Terlalu Tinggi</option>
+                                    <option value="Patah / Hancur saat Conveyor & Packing">Patah / Hancur saat Conveyor &amp; Packing</option>
+                                    <option value="Kemasan Rusak / Seal Bocor">Kemasan Rusak / Seal Bocor</option>
+                                    <option value="Berat Tidak Sesuai Spesifikasi (Underweight)">Berat Tidak Sesuai Spesifikasi (Underweight)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <div class="form-group">
+                                <label class="form-label" style="font-size: 12px; font-weight: 600;">Tindakan Disposisi Scrap</label>
+                                <select name="scrap_disposition" class="form-control">
+                                    <option value="Daur Ulang Pakan Ternak (Animal Feed)">Daur Ulang Pakan Ternak (Animal Feed)</option>
+                                    <option value="Pemusnahan Limbah Pabrik">Pemusnahan Limbah Pabrik</option>
+                                    <option value="Rework / Repacking Kemasan">Rework / Repacking Kemasan</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <div class="form-group">
+                                <label class="form-label" style="font-size: 12px; font-weight: 600;">Catatan Tambahan Defect</label>
+                                <input type="text" name="defect_notes" class="form-control" placeholder="Contoh: Terjadi lonjakan suhu oven di menit ke-45">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Card 4: Informasi Batch & Gudang Penerimaan (Move Ticket) -->
+            <div class="realization-card">
+                <div class="realization-header">
+                    <h3 class="realization-title">
+                        <svg width="18" height="18" fill="none" stroke="#64748b" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg>
+                        Penerimaan Barang Jadi &amp; Nomor Batch (FEFO)
+                    </h3>
+                </div>
+                <div class="realization-body">
+                    <div class="form-row">
+                        <div class="col-md-3">
+                            <div class="form-group">
+                                <label class="form-label required" style="font-size: 12px; font-weight: 600;">Nomor Batch Baru</label>
+                                <input type="text" name="batch_number" class="form-control" style="font-weight: 700; color: #0f172a;" value="BATCH-FG-<?= date('Ymd') ?>-001" required>
+                            </div>
+                        </div>
+                        <div class="col-md-3">
+                            <div class="form-group">
+                                <label class="form-label required" style="font-size: 12px; font-weight: 600;">Tanggal Kadaluarsa (Expired Date)</label>
+                                <input type="date" name="expiry_date" class="form-control" value="<?= date('Y-m-d', strtotime('+1 year')) ?>" required>
+                            </div>
+                        </div>
+                        <div class="col-md-3">
+                            <div class="form-group">
+                                <label class="form-label" style="font-size: 12px; font-weight: 600;">Gudang Penyimpanan Tujuan</label>
+                                <input type="text" class="form-control" value="<?= e($selectedPdo['wh_out_name']) ?>" readonly style="background:#f8fafc; font-weight: 600;">
+                            </div>
+                        </div>
+                        <div class="col-md-3">
+                            <div class="form-group">
+                                <label class="form-label" style="font-size: 12px; font-weight: 600;">Lokasi Rak / Bin</label>
+                                <input type="text" name="bin_location" class="form-control" value="Rak A-04" placeholder="Contoh: Rak A-04">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="card-footer" style="background: #f8fafc; padding: 14px 18px; display: flex; justify-content: space-between; align-items: center;">
+                    <div style="font-size: 12px; color: #64748b;">
+                        * Penyerahan hasil produksi otomatis menerbitkan <strong>Move Ticket</strong> dan memotong WIP ke persediaan barang jadi.
+                    </div>
+                    <button type="submit" class="btn btn-primary" style="background: #EE2726; border-color: #EE2726; font-weight: 700; padding: 10px 24px; font-size: 14px; display: inline-flex; align-items: center; gap: 8px;">
+                        <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+                        Submit Realisasi &amp; Cetak Move Ticket
+                    </button>
+                </div>
+            </div>
+
         </form>
+
+    <?php endif; ?>
+
+<!-- ============================================== -->
+<!-- TAB 2: DAFTAR BARANG JADI SELESAI (GOOD)       -->
+<!-- ============================================== -->
+<?php elseif ($activeTab === 'good'): ?>
+
+    <div class="card" style="border-radius: 10px; overflow: hidden;">
+        <div class="card-header" style="background: #f8fafc; padding: 14px 18px;">
+            <span class="card-title" style="font-size: 14px; font-weight: 700; color: #1e293b;">
+                Riwayat Barang Jadi Lulus Standar (Masuk Persediaan Gudang)
+            </span>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-striped" style="font-size: 13px;">
+                <thead>
+                    <tr>
+                        <th style="padding: 12px 14px;">No. SPK Produksi</th>
+                        <th style="padding: 12px 14px;">Tanggal Output</th>
+                        <th style="padding: 12px 14px;">Produk Jadi</th>
+                        <th class="text-right" style="padding: 12px 14px;">Kuantitas Lulus</th>
+                        <th style="padding: 12px 14px;">Gudang Penyimpanan</th>
+                        <th style="padding: 12px 14px;">Petugas Pencatat</th>
+                        <th class="text-center" style="padding: 12px 14px;">Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php if (empty($outputs)): ?>
+                        <tr><td colspan="7" class="text-center text-muted" style="padding: 24px;">Belum ada hasil barang jadi yang dicatat.</td></tr>
+                    <?php else: ?>
+                        <?php foreach ($outputs as $out): ?>
+                            <tr>
+                                <td style="padding: 12px 14px;">
+                                    <a href="index.php?page=production/order_detail&id=<?= $out['production_order_id'] ?>" style="color: #EE2726; font-weight: 700; text-decoration: none;">
+                                        <?= e($out['po_number']) ?>
+                                    </a>
+                                </td>
+                                <td style="padding: 12px 14px;"><?= formatDate($out['output_date']) ?></td>
+                                <td style="padding: 12px 14px;">
+                                    <strong><?= e($out['product_name']) ?></strong>
+                                    <div style="font-size: 11px; color: #64748b;"><?= e($out['product_code']) ?></div>
+                                </td>
+                                <td class="text-right" style="padding: 12px 14px; font-weight: 800; color: #15803d; font-size: 14px;">
+                                    <?= number_format($out['qty_good']) ?> <?= e($out['unit_name']) ?>
+                                </td>
+                                <td style="padding: 12px 14px;"><?= e($out['warehouse_name']) ?></td>
+                                <td style="padding: 12px 14px;"><?= e($out['recorder_name'] ?: 'Petugas Produksi') ?></td>
+                                <td class="text-center" style="padding: 12px 14px;">
+                                    <span class="badge" style="background: #dcfce7; color: #15803d; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
+                                        Lolos Standar
+                                    </span>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+        </div>
     </div>
-</div>
+
+<!-- ============================================== -->
+<!-- TAB 3: DAFTAR CATATAN SCRAP & AFKIR            -->
+<!-- ============================================== -->
+<?php elseif ($activeTab === 'scrap'): ?>
+
+    <div class="card" style="border-radius: 10px; overflow: hidden; border-left: 4px solid #dc2626;">
+        <div class="card-header" style="background: #f8fafc; padding: 14px 18px;">
+            <span class="card-title" style="font-size: 14px; font-weight: 700; color: #991b1b;">
+                Catatan Produk Gagal, Remuk, &amp; Afkir (Scrap Records)
+            </span>
+        </div>
+        <div class="table-responsive">
+            <table class="table" style="font-size: 13px;">
+                <thead>
+                    <tr style="background: #fef2f2;">
+                        <th style="padding: 12px 14px;">No. SPK Produksi</th>
+                        <th style="padding: 12px 14px;">Tanggal Scrap</th>
+                        <th style="padding: 12px 14px;">Item / Produk Afkir</th>
+                        <th class="text-right" style="padding: 12px 14px;">Kuantitas Afkir</th>
+                        <th style="padding: 12px 14px;">Penyebab &amp; Disposisi</th>
+                        <th style="padding: 12px 14px;">Petugas Pencatat</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php if (empty($scraps)): ?>
+                        <tr><td colspan="6" class="text-center text-muted" style="padding: 24px;">Tidak ada catatan scrap produksi.</td></tr>
+                    <?php else: ?>
+                        <?php foreach ($scraps as $sc): ?>
+                            <tr>
+                                <td style="padding: 12px 14px;">
+                                    <a href="index.php?page=production/order_detail&id=<?= $sc['production_order_id'] ?>" style="color: #EE2726; font-weight: 700; text-decoration: none;">
+                                        <?= e($sc['po_number']) ?>
+                                    </a>
+                                </td>
+                                <td style="padding: 12px 14px;"><?= formatDate($sc['scrap_date']) ?></td>
+                                <td style="padding: 12px 14px;"><strong><?= e($sc['item_name']) ?></strong></td>
+                                <td class="text-right" style="padding: 12px 14px; font-weight: 800; color: #dc2626; font-size: 14px;">
+                                    <?= number_format($sc['qty']) ?> <?= e($sc['unit_name']) ?>
+                                </td>
+                                <td style="padding: 12px 14px; font-size: 12px; color: #475569;"><?= e($sc['reason']) ?></td>
+                                <td style="padding: 12px 14px;"><?= e($sc['recorder_name'] ?: 'Petugas Produksi') ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+<?php endif; ?>
 
 <script>
-document.addEventListener('DOMContentLoaded', function() {
-    document.querySelectorAll('.btn-detail-output').forEach(function(btn) {
-        btn.addEventListener('click', function() {
-            var d = this.dataset;
-            document.getElementById('dtOutPo').innerText = d.po;
-            document.getElementById('dtOutDate').innerText = d.date;
-            document.getElementById('dtOutProd').innerText = d.prod;
-            document.getElementById('dtOutGood').innerText = d.good;
-            document.getElementById('dtOutScrap').innerText = d.scrap;
-            document.getElementById('dtOutWh').innerText = d.wh;
-            document.getElementById('dtOutRec').innerText = d.rec;
-            document.getElementById('dtOutNotes').innerText = d.notes;
-            document.getElementById('dtOutStatus').innerText = d.status;
-            document.getElementById('modalDetailOutput').style.display = 'flex';
-        });
-    });
+function calculateYield() {
+    var good = parseFloat(document.getElementById('inputQtyGood').value) || 0;
+    var scrap = parseFloat(document.getElementById('inputQtyScrap').value) || 0;
+    var total = good + scrap;
 
-    document.querySelectorAll('.btn-void-output').forEach(function(btn) {
-        btn.addEventListener('click', function() {
-            document.getElementById('voidOutId').value = this.dataset.id;
-            document.getElementById('voidOutPo').innerText = this.dataset.po;
-            document.getElementById('voidOutGood').innerText = this.dataset.good;
-            document.getElementById('modalVoidOutput').style.display = 'flex';
-        });
-    });
-});
+    document.getElementById('metricTotalProcessed').textContent = total.toLocaleString('id-ID');
+    
+    if (total > 0) {
+        var yieldPct = (good / total) * 100;
+        var scrapPct = (scrap / total) * 100;
+        document.getElementById('metricYieldPct').textContent = yieldPct.toFixed(1) + '%';
+        document.getElementById('metricScrapPct').textContent = scrapPct.toFixed(1) + '%';
+    } else {
+        document.getElementById('metricYieldPct').textContent = '0.0%';
+        document.getElementById('metricScrapPct').textContent = '0.0%';
+    }
+}
 </script>
 
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

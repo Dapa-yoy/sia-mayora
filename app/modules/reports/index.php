@@ -99,10 +99,10 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
         $sql = "
             SELECT po.po_number AS order_number, po.planned_start AS order_date, i.name AS item_name,
                    po.target_qty AS qty_planned, po.actual_qty AS qty_completed, po.scrap_qty AS qty_scrap, po.status,
-                   COALESCE(SUM(pc.material_cost), 0) AS mat_cost,
-                   COALESCE(SUM(pc.labor_cost), 0) AS labor_cost,
-                   COALESCE(SUM(pc.overhead_cost), 0) AS oh_cost,
-                   COALESCE(SUM(pc.total_cost), 0) AS total_hpp
+                   COALESCE(SUM(CASE WHEN pc.cost_type = 'material' THEN pc.amount ELSE 0 END), 0) AS mat_cost,
+                   COALESCE(SUM(CASE WHEN pc.cost_type = 'labor' THEN pc.amount ELSE 0 END), 0) AS labor_cost,
+                   COALESCE(SUM(CASE WHEN pc.cost_type = 'overhead' THEN pc.amount ELSE 0 END), 0) AS oh_cost,
+                   COALESCE(SUM(pc.amount), 0) AS total_hpp
             FROM production_orders po
             JOIN items i ON po.product_item_id = i.id
             LEFT JOIN production_costs pc ON po.id = pc.production_order_id
@@ -131,17 +131,21 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
             ]);
         }
     } elseif ($tab === 'payroll') {
-        fputcsv($fp, ['NIK', 'Nama Karyawan', 'Departemen', 'Jabatan', 'Bulan/Tahun', 'Gaji Pokok', 'Tunjangan', 'Lembur', 'Potongan', 'Gaji Bersih (THP)', 'Status']);
+        fputcsv($fp, ['NIK / Kode', 'Nama Karyawan', 'Departemen', 'Jabatan', 'Periode', 'Gaji Pokok', 'Tunjangan', 'Lembur', 'Potongan', 'Gaji Bersih (THP)', 'Status']);
         $sql = "
-            SELECT e.nik, e.full_name, d.name AS dept_name, pos.title AS pos_name, pp.period_name,
-                   pr.basic_salary, pr.allowances_total, pr.overtime_pay, pr.deductions_total, pr.net_salary, pr.status
+            SELECT pr.*, e.code AS nik, e.full_name, d.name AS dept_name, pos.name AS pos_name, pp.period_code AS period_name,
+                   pr.base_salary AS basic_salary,
+                   COALESCE((SELECT SUM(amount) FROM payroll_record_components prc WHERE prc.payroll_record_id = pr.id AND prc.payroll_component_id = 4), 0) AS overtime_pay,
+                   COALESCE((SELECT SUM(amount) FROM payroll_record_components prc WHERE prc.payroll_record_id = pr.id AND prc.component_type = 'penghasilan' AND prc.payroll_component_id NOT IN (1, 4)), GREATEST(0, pr.total_earnings - pr.base_salary)) AS allowances_total,
+                   pr.total_deductions AS deductions_total,
+                   pr.net_salary AS net_salary
             FROM payroll_records pr
             JOIN employees e ON pr.employee_id = e.id
             JOIN payroll_periods pp ON pr.payroll_period_id = pp.id
             LEFT JOIN departments d ON e.department_id = d.id
             LEFT JOIN positions pos ON e.position_id = pos.id
             WHERE DATE(pp.start_date) >= :start_date AND DATE(pp.end_date) <= :end_date
-            ORDER BY pp.id DESC, e.nik ASC
+            ORDER BY pp.id DESC, e.code ASC
         ";
         $stmt = $db->prepare($sql);
         $stmt->execute([':start_date' => $startDate, ':end_date' => $endDate]);
@@ -252,7 +256,7 @@ if ($tab === 'penjualan') {
         SELECT po.*, po.po_number AS order_number, po.planned_start AS order_date,
                po.target_qty AS qty_planned, po.actual_qty AS qty_completed, po.scrap_qty AS qty_scrap,
                i.name AS item_name, i.code AS item_code, u.code AS unit_symbol,
-               COALESCE((SELECT SUM(pc.total_cost) FROM production_costs pc WHERE pc.production_order_id = po.id), 0) AS calculated_cost
+               COALESCE((SELECT SUM(pc.amount) FROM production_costs pc WHERE pc.production_order_id = po.id), 0) AS calculated_cost
         FROM production_orders po
         JOIN items i ON po.product_item_id = i.id
         LEFT JOIN units u ON i.unit_id = u.id
@@ -263,14 +267,19 @@ if ($tab === 'penjualan') {
     $tableData = $stmt->fetchAll();
 } elseif ($tab === 'payroll') {
     $stmt = $db->prepare("
-        SELECT pr.*, e.nik, e.full_name AS employee_name, d.name AS dept_name, pos.title AS pos_name, pp.period_name
+        SELECT pr.*, e.code AS nik, e.full_name AS employee_name, d.name AS dept_name, pos.name AS pos_name, pp.period_code AS period_name,
+               pr.base_salary AS basic_salary,
+               COALESCE((SELECT SUM(amount) FROM payroll_record_components prc WHERE prc.payroll_record_id = pr.id AND prc.payroll_component_id = 4), 0) AS overtime_pay,
+               COALESCE((SELECT SUM(amount) FROM payroll_record_components prc WHERE prc.payroll_record_id = pr.id AND prc.component_type = 'penghasilan' AND prc.payroll_component_id NOT IN (1, 4)), GREATEST(0, pr.total_earnings - pr.base_salary)) AS allowances_total,
+               pr.total_deductions AS deductions_total,
+               pr.net_salary AS net_salary
         FROM payroll_records pr
         JOIN employees e ON pr.employee_id = e.id
         JOIN payroll_periods pp ON pr.payroll_period_id = pp.id
         LEFT JOIN departments d ON e.department_id = d.id
         LEFT JOIN positions pos ON e.position_id = pos.id
         WHERE DATE(pp.start_date) >= :start_date AND DATE(pp.end_date) <= :end_date
-        ORDER BY pp.id DESC, e.nik ASC
+        ORDER BY pp.id DESC, e.code ASC
     ");
     $stmt->execute([':start_date' => $startDate, ':end_date' => $endDate]);
     $tableData = $stmt->fetchAll();
@@ -484,7 +493,7 @@ include __DIR__ . '/../../includes/header.php';
                                     <td><a href="index.php?page=expenditure_procurement/po_detail&id=<?= $r['id'] ?>" style="font-weight:600; color:#0284c7; font-family:monospace;"><?= e($r['po_number']) ?></a></td>
                                     <td><?= formatDate($r['po_date']) ?></td>
                                     <td><strong><?= e($r['supplier_name']) ?></strong></td>
-                                    <td><?= formatDate($r['delivery_date_promised']) ?></td>
+                                    <td><?= formatDate($r['expected_delivery'] ?? ($r['delivery_date_promised'] ?? '')) ?></td>
                                     <td style="text-align:right; font-weight:600;"><?= formatRupiah($r['total_amount']) ?></td>
                                     <td><span class="badge badge-info"><?= $r['gr_count'] ?> Penerimaan</span></td>
                                     <td><span class="badge badge-secondary"><?= $r['inv_count'] ?> Faktur</span></td>

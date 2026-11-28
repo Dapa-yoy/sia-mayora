@@ -4,6 +4,73 @@
  * Sistem Informasi Operasional Manufaktur dan Distribusi
  */
 
+// Helper functions for Indonesian PTKP & PPh 21 Calculation (UU HPP & PP 58/2023)
+if (!function_exists('getAnnualPtkp')) {
+    function getAnnualPtkp($ptkpCode) {
+        $code = strtoupper(trim((string)$ptkpCode));
+        $ptkpTable = [
+            'TK/0' => 54000000,
+            'TK/1' => 58500000,
+            'TK/2' => 63000000,
+            'TK/3' => 67500000,
+            'K/0'  => 58500000,
+            'K/1'  => 63000000,
+            'K/2'  => 67500000,
+            'K/3'  => 72000000,
+        ];
+        return $ptkpTable[$code] ?? 54000000;
+    }
+}
+
+if (!function_exists('calcAnnualPph21')) {
+    function calcAnnualPph21($annualPkp) {
+        if ($annualPkp <= 0) return 0.0;
+        
+        $tax = 0.0;
+        $remaining = $annualPkp;
+
+        // Layer 1: s/d 60 jt @ 5%
+        $l1 = min($remaining, 60000000);
+        $tax += $l1 * 0.05;
+        $remaining -= $l1;
+
+        // Layer 2: 60 jt s/d 250 jt @ 15%
+        if ($remaining > 0) {
+            $l2 = min($remaining, 190000000);
+            $tax += $l2 * 0.15;
+            $remaining -= $l2;
+        }
+
+        // Layer 3: 250 jt s/d 500 jt @ 25%
+        if ($remaining > 0) {
+            $l3 = min($remaining, 250000000);
+            $tax += $l3 * 0.25;
+            $remaining -= $l3;
+        }
+
+        // Layer 4: > 500 jt @ 30%
+        if ($remaining > 0) {
+            $tax += $remaining * 0.30;
+        }
+
+        return $tax;
+    }
+}
+
+if (!function_exists('calculateMonthlyPph21')) {
+    function calculateMonthlyPph21($grossMonthly, $ptkpCode, $bpjsTkDeduction = 0) {
+        // Biaya Jabatan 5%, maksimal 500.000 / bulan
+        $biayaJabatan = min(500000, $grossMonthly * 0.05);
+        $nettoMonthly = max(0, $grossMonthly - $biayaJabatan - $bpjsTkDeduction);
+        $nettoAnnual = $nettoMonthly * 12;
+        $ptkpAnnual = getAnnualPtkp($ptkpCode);
+        $pkpAnnual = max(0, $nettoAnnual - $ptkpAnnual);
+        
+        $annualTax = calcAnnualPph21($pkpAnnual);
+        return round($annualTax / 12, 2);
+    }
+}
+
 $pageTitle = 'Proses Penggajian (Payroll)';
 $breadcrumbCategory = 'SDM & Penggajian';
 
@@ -130,9 +197,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_calculate_payr
             $otHours = (float)($attRow['total_ot'] ?? 0);
             $alphaDays = (int)($attRow['alpha_days'] ?? 0);
 
-            // Earnings components
-            $tunjJabatan = (stripos($emp['position_name'], 'Manager') !== false || stripos($emp['position_name'], 'Kepala') !== false || stripos($emp['position_name'], 'Supervisor') !== false) ? 1500000.00 : 500000.00;
-            $tunjTransport = 800000.00;
+            // Earnings components: dinamis membaca fixed_allowance master karyawan
+            $fixedAllowance = (float)($emp['fixed_allowance'] ?? 0);
+            if ($fixedAllowance > 0) {
+                $tunjJabatan = round($fixedAllowance * 0.60, 2);
+                $tunjTransport = round($fixedAllowance * 0.40, 2);
+            } else {
+                $tunjJabatan = (stripos($emp['position_name'], 'Manager') !== false || stripos($emp['position_name'], 'Kepala') !== false || stripos($emp['position_name'], 'Supervisor') !== false) ? 1500000.00 : 500000.00;
+                $tunjTransport = 800000.00;
+            }
             $overtimePay = round(($baseSalary / 173) * 1.5 * $otHours, 2);
             $bonusProd = (stripos($emp['department_name'], 'Produksi') !== false || stripos($emp['department_name'], 'Pabrik') !== false) ? 500000.00 : 0.00;
 
@@ -142,9 +215,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_calculate_payr
             $bpjsTk = round($baseSalary * 0.03, 2); // 3%
             $bpjsKes = round($baseSalary * 0.01, 2); // 1%
             $potAlpha = round(($baseSalary / 22) * $alphaDays, 2);
-            // PPh 21 estimated (if totalEarnings > 4500000)
-            $taxableIncome = max(0, $totalEarnings - 4500000);
-            $pph21 = round($taxableIncome * 0.05, 2);
+            
+            // PPh 21 dinamis berbasis PTKP (TK/0, K/1, K/2, K/3) dan Tarif Progresif UU HPP
+            $ptkpCode = !empty($emp['ptkp_code']) ? $emp['ptkp_code'] : 'TK/0';
+            $pph21 = calculateMonthlyPph21($totalEarnings, $ptkpCode, $bpjsTk);
 
             $totalDeductions = $bpjsTk + $bpjsKes + $potAlpha + $pph21;
             $netSalary = $totalEarnings - $totalDeductions;

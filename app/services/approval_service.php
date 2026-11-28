@@ -55,6 +55,10 @@ class ApprovalService {
             'notes'    => $notes,
         ]);
 
+        if (class_exists('NotificationService')) {
+            NotificationService::resolveNotification($entityType, $entityId);
+        }
+
         return true;
     }
 
@@ -87,6 +91,10 @@ class ApprovalService {
             'decision' => 'rejected',
             'reason'   => $reason,
         ]);
+
+        if (class_exists('NotificationService')) {
+            NotificationService::resolveNotification($entityType, $entityId);
+        }
 
         return true;
     }

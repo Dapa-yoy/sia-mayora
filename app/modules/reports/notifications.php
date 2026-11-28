@@ -14,6 +14,9 @@ $user = currentUser();
 $userId = (int)$user['id'];
 $roleCode = $user['role_code'] ?? '';
 
+// Reconcile any pending operational transactions into notifications
+NotificationService::reconcilePendingTransactions();
+
 // Handle Actions (Mark As Read, Mark All As Read)
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     requireCsrf();
@@ -45,41 +48,73 @@ $pageNumber = max(1, (int)($_GET['p'] ?? 1));
 $limit = 15;
 $offset = ($pageNumber - 1) * $limit;
 
-$roleCodes = [$roleCode];
-if ($roleCode === 'pembelian') $roleCodes[] = 'purchasing';
-if ($roleCode === 'purchasing') $roleCodes[] = 'pembelian';
-if ($roleCode === 'produksi') $roleCodes[] = 'ppic';
-if ($roleCode === 'ppic') $roleCodes[] = 'produksi';
-if ($roleCode === 'manajer') $roleCodes[] = 'manager';
-if ($roleCode === 'manager') $roleCodes[] = 'manajer';
+// Role Normalization & Aliases
+$roleSource = !empty($user['role_code']) ? $user['role_code'] : ($user['role_name'] ?? '');
+$normRole = NotificationService::normalizeRoleCode($roleSource);
+$roleAliases = NotificationService::getRoleAliases($normRole);
+$inRoles = "'" . implode("','", array_map('addslashes', $roleAliases)) . "'";
 
-$inRoles = implode("','", array_map('addslashes', $roleCodes));
+$hasReadsTable = true;
+$pdo = getDbConnection();
+try {
+    $pdo->query("SELECT 1 FROM notification_reads LIMIT 1");
+} catch (Exception $e) {
+    $hasReadsTable = false;
+}
 
-$where = ["(user_id = :user_id OR (user_id IS NULL AND role_code IN ('$inRoles')))"];
-$params = [':user_id' => $userId];
+$uid = (int)$userId;
+$where = ["((n.user_id = {$uid}) OR (n.user_id IS NULL AND n.role_code IN ($inRoles)))"];
+$params = [];
 
-if ($filterRead === 'unread') {
-    $where[] = "is_read = 0";
-} elseif ($filterRead === 'read') {
-    $where[] = "is_read = 1";
+if ($hasReadsTable) {
+    if ($filterRead === 'unread') {
+        $where[] = "(n.is_read = 0 AND nr.id IS NULL)";
+    } elseif ($filterRead === 'read') {
+        $where[] = "(n.is_read = 1 OR nr.id IS NOT NULL)";
+    }
+} else {
+    if ($filterRead === 'unread') {
+        $where[] = "n.is_read = 0";
+    } elseif ($filterRead === 'read') {
+        $where[] = "n.is_read = 1";
+    }
 }
 
 if ($filterCategory !== 'all' && !empty($filterCategory)) {
-    $where[] = "category = :category";
+    $where[] = "n.category = :category";
     $params[':category'] = $filterCategory;
 }
 
 $whereSql = implode(' AND ', $where);
 
-$pdo = getDbConnection();
-$countStmt = $pdo->prepare("SELECT COUNT(*) FROM notifications WHERE $whereSql");
+if ($hasReadsTable) {
+    $countSql = "SELECT COUNT(*) FROM notifications n LEFT JOIN notification_reads nr ON n.id = nr.notification_id AND nr.user_id = {$uid} WHERE $whereSql";
+    $listSql = "SELECT n.*, 
+                CASE 
+                    WHEN n.user_id = {$uid} THEN n.is_read
+                    ELSE (CASE WHEN nr.id IS NOT NULL THEN 1 ELSE n.is_read END)
+                END AS user_is_read
+                FROM notifications n 
+                LEFT JOIN notification_reads nr ON n.id = nr.notification_id AND nr.user_id = {$uid} 
+                WHERE $whereSql 
+                ORDER BY n.created_at DESC LIMIT $limit OFFSET $offset";
+} else {
+    $countSql = "SELECT COUNT(*) FROM notifications n WHERE $whereSql";
+    $listSql = "SELECT n.*, n.is_read AS user_is_read FROM notifications n WHERE $whereSql ORDER BY n.created_at DESC LIMIT $limit OFFSET $offset";
+}
+
+$countStmt = $pdo->prepare($countSql);
 $countStmt->execute($params);
 $totalRows = (int)$countStmt->fetchColumn();
 $totalPages = max(1, ceil($totalRows / $limit));
 
-$listStmt = $pdo->prepare("SELECT * FROM notifications WHERE $whereSql ORDER BY created_at DESC LIMIT $limit OFFSET $offset");
+$listStmt = $pdo->prepare($listSql);
 $listStmt->execute($params);
 $notifications = $listStmt->fetchAll(PDO::FETCH_ASSOC);
+foreach ($notifications as &$item) {
+    $item['is_read'] = (int)$item['user_is_read'];
+}
+unset($item);
 
 $unreadTotal = NotificationService::getUnreadCount($user);
 

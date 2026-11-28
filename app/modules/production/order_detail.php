@@ -20,7 +20,7 @@ if ($pdoId <= 0) {
 // Fetch Header
 $stmt = $db->prepare("
     SELECT pdo.*, i.name AS product_name, i.code AS product_code, i.cost_price, u.name AS unit_name,
-           b.code AS bom_code, b.name AS bom_name,
+           b.code AS bom_code, b.name AS bom_name, b.target_cost,
            wm.name AS wh_material_name, wo.name AS wh_output_name,
            usr.full_name AS creator_name
     FROM production_orders pdo
@@ -42,7 +42,7 @@ if (!$pdo) {
 }
 
 // Handle Status Transitions & Action Forms
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     requireCsrf();
     $action = $_POST['action'] ?? '';
 
@@ -272,7 +272,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ':id'    => $pdoId,
                 ]);
 
-                // Calculate standard production cost record
+                // Dynamic HPP Calculation per product item / BOM
+                $unitStdCost = (float)($pdo['cost_price'] > 0 ? $pdo['cost_price'] : ($pdo['target_cost'] > 0 ? $pdo['target_cost'] : 50000));
+
+                // Komponen biaya manufaktur standar Mayora: BBL 65%, BTKL 20%, BOP 15%
+                $matCostTotal   = round($qtyGood * ($unitStdCost * 0.65), 2);
+                $laborCostTotal = round($qtyGood * ($unitStdCost * 0.20), 2);
+                $bopCostTotal   = round($qtyGood * ($unitStdCost * 0.15), 2);
+                $totalProdValue = $matCostTotal + $laborCostTotal + $bopCostTotal;
+
                 $db->prepare("
                     INSERT INTO production_costs (production_order_id, cost_type, description, amount, created_by, created_at)
                     VALUES 
@@ -281,18 +289,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     (:pdo_id, 'overhead', 'Alokasi Beban Listrik & Mesin (BOP)', :bop_cost, :uid, NOW())
                 ")->execute([
                     ':pdo_id'   => $pdoId,
-                    ':mat_cost' => $qtyGood * 52500, // standard calculation
-                    ':lab_cost' => $qtyGood * 12000,
-                    ':bop_cost' => $qtyGood * 10500,
+                    ':mat_cost' => $matCostTotal,
+                    ':lab_cost' => $laborCostTotal,
+                    ':bop_cost' => $bopCostTotal,
                     ':uid'      => $user['id'],
                 ]);
 
                 // Accounting Journal for Finished Goods Production (PRD 13)
-                // Debit: Persediaan Barang Jadi (Akun 1340 / ID 10)
-                // Credit: Biaya Bahan Baku Terpakai (Akun 5200 / ID 20)
-                $totalProdValue = $qtyGood * 75000;
-                $accBarangJadi = JournalService::getAccountIdByCode('1340', $db) ?: 10;
-                $accBiayaBahan = JournalService::getAccountIdByCode('5200', $db) ?: 20;
+                // Debit: Persediaan Barang Jadi (Akun 1340)
+                // Credit: Biaya Bahan Baku Terpakai (Akun 5200)
+                $accBarangJadi = JournalService::requireAccountIdByCode('1340', $db);
+                $accBiayaBahan = JournalService::requireAccountIdByCode(['5200', '5100', '1330'], $db);
 
                 $journalLines = [
                     [
@@ -469,7 +476,7 @@ $spkBatchList = $spkBatches->fetchAll(PDO::FETCH_ASSOC);
 $activeEmployees = $db->query("SELECT id, code, full_name FROM employees WHERE status = 'active' ORDER BY full_name ASC LIMIT 50")->fetchAll(PDO::FETCH_ASSOC);
 
 // Fetch operations routing for this product/bom
-$routingOps = $db->prepare("SELECT id, operation_name, work_center, sequence_number FROM operations_lists WHERE bom_id = :bid ORDER BY sequence_number ASC");
+$routingOps = $db->prepare("SELECT id, operation_name, sequence FROM operations_lists WHERE bom_id = :bid ORDER BY sequence ASC");
 $routingOps->execute([':bid' => $pdo['bom_id'] ?? 0]);
 $routingOpList = $routingOps->fetchAll(PDO::FETCH_ASSOC);
 
@@ -483,8 +490,14 @@ include __DIR__ . '/../../includes/header.php';
     </div>
     <div class="page-actions" style="display:flex; gap:8px; flex-wrap:wrap;">
         <a href="index.php?page=production/orders" class="btn btn-secondary">&laquo; Kembali</a>
-        <a href="index.php?page=production/hpp_summary&id=<?= $pdo['id'] ?>" class="btn btn-secondary">
-            📊 Laporan HPP
+        <a href="index.php?page=production/material_issues&tab=issue&pdo_id=<?= $pdo['id'] ?>" class="btn btn-secondary" style="font-weight: 600;">
+            📦 Pengeluaran Bahan
+        </a>
+        <a href="index.php?page=production/outputs&tab=input&pdo_id=<?= $pdo['id'] ?>" class="btn btn-secondary" style="font-weight: 600;">
+            🏭 Input Realisasi
+        </a>
+        <a href="index.php?page=production/hpp_summary&id=<?= $pdo['id'] ?>" class="btn btn-secondary" style="font-weight: 600;">
+            📊 HPP &amp; Verifikasi
         </a>
         <?php if (in_array($pdo['status'], ['draft', 'pending_approval'])): ?>
             <a href="index.php?page=production/order_create&id=<?= $pdo['id'] ?>" class="btn btn-primary">
@@ -897,7 +910,7 @@ include __DIR__ . '/../../includes/header.php';
                             <select name="operation_id" class="form-control">
                                 <option value="">-- Umum / Sesuai BOM --</option>
                                 <?php foreach ($routingOpList as $rop): ?>
-                                    <option value="<?= (int)$rop['id'] ?>"><?= e($rop['sequence_number']) ?>. <?= e($rop['operation_name']) ?> (<?= e($rop['work_center']) ?>)</option>
+                                    <option value="<?= (int)$rop['id'] ?>"><?= e($rop['sequence']) ?>. <?= e($rop['operation_name']) ?></option>
                                 <?php endforeach; ?>
                             </select>
                         </div>

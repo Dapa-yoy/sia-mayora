@@ -69,18 +69,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_payroll_approv
                 ]);
 
                 // 3. Post Accrual Payroll Journal:
-                // Dr: Beban Gaji & Tunjangan Pegawai Kantor (51) = totalGross
-                // Cr: Beban Akrual Utang Gaji & Upah Karyawan (28) = totalNet
-                // Cr: Utang Perpajakan PPN Keluaran & PPh (29) = totalDeductions
+                // Dr: Beban Gaji & Tunjangan Pegawai (6-1000 / 6100) = totalGross
+                // Cr: Utang Gaji & Upah Karyawan (2-1200 / 2200) = totalNet
+                // Cr: Utang Perpajakan & Potongan (2-1300 / 2300) = totalDeductions
+                $accBebanGaji = JournalService::requireAccountIdByCode(['6-1000', '6100'], $db);
+                $accUtangGaji = JournalService::requireAccountIdByCode(['2-1200', '2200'], $db);
+
                 $journalLines = [
                     [
-                        'account_id'  => 51, // Beban Gaji
+                        'account_id'  => $accBebanGaji,
                         'description' => "Pengakuan Beban Gaji Pegawai {$period['period_code']}",
                         'debit'       => $totalGross,
                         'credit'      => 0,
                     ],
                     [
-                        'account_id'  => 28, // Utang Gaji
+                        'account_id'  => $accUtangGaji,
                         'description' => "Utang Gaji Bersih Karyawan {$period['period_code']}",
                         'debit'       => 0,
                         'credit'      => $totalNet,
@@ -88,8 +91,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_payroll_approv
                 ];
 
                 if ($totalDeductions > 0) {
+                    $accUtangPajak = JournalService::requireAccountIdByCode(['2-1300', '2300'], $db);
                     $journalLines[] = [
-                        'account_id'  => 29, // Utang Pajak & Potongan
+                        'account_id'  => $accUtangPajak,
                         'description' => "Potongan BPJS & Pajak PPh 21 {$period['period_code']}",
                         'debit'       => 0,
                         'credit'      => $totalDeductions,
@@ -132,17 +136,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_payroll_approv
                 ]);
 
                 // 3. Post Bank Disbursement Journal:
-                // Dr: Beban Akrual Utang Gaji & Upah Karyawan (28) = totalNet
-                // Cr: Bank Mandiri Giro Payroll (6) = totalNet
+                // Dr: Utang Gaji & Upah Karyawan (2-1200 / 2200) = totalNet
+                // Cr: Bank Mandiri Distribusi / Payroll (1130) = totalNet
+                $accUtangGaji = JournalService::requireAccountIdByCode(['2-1200', '2200'], $db);
+                $accBankPayroll = JournalService::requireAccountIdByCode(['1130', '1120', '1100'], $db);
+
                 $journalLines = [
                     [
-                        'account_id'  => 28, // Utang Gaji
+                        'account_id'  => $accUtangGaji,
                         'description' => "Pelunasan Utang Gaji {$period['period_code']}",
                         'debit'       => $totalNet,
                         'credit'      => 0,
                     ],
                     [
-                        'account_id'  => 6, // Bank Mandiri Payroll
+                        'account_id'  => $accBankPayroll,
                         'description' => "Transfer Payroll Bank Mandiri {$period['period_code']}",
                         'debit'       => 0,
                         'credit'      => $totalNet,

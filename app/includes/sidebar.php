@@ -2,18 +2,34 @@
 /**
  * Left Navigation Sidebar (Multi-Role RBAC)
  * PT Mayora Indah Tbk. - Corporate ERP Design System
+ * 
+ * Single Source of Truth for Navigation across the Entire Application
  */
+require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/helpers.php';
+
 $page = $_GET['page'] ?? 'dashboard';
 $user = currentUser();
-$roleCode = strtolower($user['role_code'] ?? 'admin');
+$rawRoleCode = strtolower(trim($user['role_code'] ?? 'admin'));
 
-// Normalize role code untuk dashboard URL (DB uses pembelian/produksi/manajer)
-$roleDashboardMap = [
-    'pembelian' => 'purchasing',
-    'produksi'  => 'ppic',
-    'manajer'   => 'manager',
+// Normalisasi canonical role
+$roleMap = [
+    'pembelian'  => 'purchasing',
+    'purchasing' => 'purchasing',
+    'produksi'   => 'ppic',
+    'ppic'       => 'ppic',
+    'manajer'    => 'manager',
+    'manager'    => 'manager',
+    'penjualan'  => 'penjualan',
+    'gudang'     => 'gudang',
+    'qc'         => 'qc',
+    'finance'    => 'finance',
+    'hr'         => 'hr',
+    'admin'      => 'admin',
 ];
-$roleDashboardCode = $roleDashboardMap[$roleCode] ?? $roleCode;
+$roleCode = $roleMap[$rawRoleCode] ?? $rawRoleCode;
+$roleDashboardCode = $roleCode;
+
 $validDashboards = ['admin', 'purchasing', 'ppic', 'penjualan', 'gudang', 'qc', 'finance', 'hr', 'manager'];
 $dashboardHref = in_array($roleDashboardCode, $validDashboards, true)
     ? 'index.php?page=dashboard/' . urlencode($roleDashboardCode)
@@ -22,19 +38,113 @@ $dashboardHref = in_array($roleDashboardCode, $validDashboards, true)
 // Helper to determine if a menu link is active
 if (!function_exists('isNavActive')) {
     function isNavActive($currentPage, $targetPage) {
-        if ($targetPage === 'dashboard' && ($currentPage === 'dashboard' || strpos($currentPage, 'dashboard/') === 0)) {
+        $currentPage = trim($currentPage, '/');
+        $targetPage = trim($targetPage, '/');
+
+        // Dashboard matching
+        if ($targetPage === 'dashboard' || strpos($targetPage, 'dashboard/') === 0) {
+            return ($currentPage === 'dashboard' || strpos($currentPage, 'dashboard/') === 0 || $currentPage === $targetPage);
+        }
+
+        // Exact match
+        if ($currentPage === $targetPage) {
             return true;
         }
-        return strpos($currentPage, $targetPage) === 0;
+
+        // Direct sub-route match (e.g. expenditure_procurement/po matches expenditure_procurement/po_detail)
+        if (strpos($currentPage, $targetPage . '_') === 0 || strpos($currentPage, $targetPage . '/') === 0) {
+            return true;
+        }
+
+        // Parent mapping for irregular singular/plural and detail/create page routes
+        $parentMap = [
+            'production/order_create'                        => 'production/orders',
+            'production/order_detail'                        => 'production/orders',
+            'production/order_edit'                          => 'production/orders',
+            'production/material_issue_create'               => 'production/material_issues',
+            'production/material_issue_detail'               => 'production/material_issues',
+            'production/output_create'                       => 'production/outputs',
+            'production/output_detail'                       => 'production/outputs',
+            'production/qc_inspection_create'                => 'production/qc_inspections',
+            'production/qc_inspection_detail'                => 'production/qc_inspections',
+            'production/qc_detail'                           => 'production/qc_inspections',
+            'receiving_sales/sales_order_create'             => 'receiving_sales/sales_orders',
+            'receiving_sales/sales_order_detail'             => 'receiving_sales/sales_orders',
+            'receiving_sales/delivery_order_create'          => 'receiving_sales/delivery_orders',
+            'receiving_sales/delivery_order_detail'          => 'receiving_sales/delivery_orders',
+            'receiving_sales/invoice_create'                 => 'receiving_sales/invoices',
+            'receiving_sales/invoice_detail'                 => 'receiving_sales/invoices',
+            'receiving_sales/receipt_create'                 => 'receiving_sales/receipts',
+            'receiving_sales/receipt_detail'                 => 'receiving_sales/receipts',
+            'receiving_sales/return_create'                  => 'receiving_sales/returns',
+            'receiving_sales/return_detail'                  => 'receiving_sales/returns',
+            'expenditure_procurement/po_create'              => 'expenditure_procurement/po',
+            'expenditure_procurement/po_detail'              => 'expenditure_procurement/po',
+            'expenditure_procurement/pr_create'              => 'expenditure_procurement/pr',
+            'expenditure_procurement/pr_detail'              => 'expenditure_procurement/pr',
+            'expenditure_procurement/gr_create'              => 'expenditure_procurement/gr',
+            'expenditure_procurement/gr_detail'              => 'expenditure_procurement/gr',
+            'expenditure_procurement/return_create'          => 'expenditure_procurement/returns',
+            'expenditure_procurement/return_detail'          => 'expenditure_procurement/returns',
+            'expenditure_procurement/payment_request_create' => 'expenditure_procurement/payment_requests',
+            'expenditure_procurement/payment_request_detail' => 'expenditure_procurement/payment_requests',
+            'expenditure_procurement/payment_create'         => 'expenditure_procurement/payments',
+            'expenditure_procurement/payment_detail'         => 'expenditure_procurement/payments',
+            'expenditure_procurement/invoice_create'         => 'expenditure_procurement/invoices',
+            'expenditure_procurement/invoice_detail'         => 'expenditure_procurement/invoices',
+            'hr_payroll/employee_create'                     => 'hr_payroll/employees',
+            'hr_payroll/employee_detail'                     => 'hr_payroll/employees',
+            'hr_payroll/employee_edit'                       => 'hr_payroll/employees',
+            'hr_payroll/mutation_create'                     => 'hr_payroll/mutations',
+            'hr_payroll/mutation_detail'                     => 'hr_payroll/mutations',
+            'hr_payroll/training_create'                     => 'hr_payroll/trainings',
+            'hr_payroll/training_detail'                     => 'hr_payroll/trainings',
+            'hr_payroll/termination_create'                  => 'hr_payroll/terminations',
+            'hr_payroll/termination_detail'                  => 'hr_payroll/terminations',
+            'hr_payroll/salary_verification_detail'          => 'hr_payroll/salary_verification',
+            'hr_payroll/approval_detail'                     => 'hr_payroll/approvals',
+            'master_data/bom_create'                         => 'master_data/boms',
+            'master_data/bom_detail'                         => 'master_data/boms',
+            'master_data/bom_edit'                           => 'master_data/boms',
+            'master_data/item_create'                        => 'master_data/items',
+            'master_data/item_detail'                        => 'master_data/items',
+            'master_data/item_edit'                          => 'master_data/items',
+            'master_data/supplier_create'                    => 'master_data/suppliers',
+            'master_data/supplier_edit'                      => 'master_data/suppliers',
+            'master_data/customer_create'                    => 'master_data/customers',
+            'master_data/customer_edit'                      => 'master_data/customers',
+            'master_data/warehouse_create'                   => 'master_data/warehouses',
+            'master_data/warehouse_edit'                     => 'master_data/warehouses',
+            'master_data/department_create'                  => 'master_data/departments',
+            'master_data/department_edit'                    => 'master_data/departments',
+            'master_data/position_create'                    => 'master_data/positions',
+            'master_data/position_edit'                      => 'master_data/positions',
+            'master_data/account_create'                     => 'master_data/accounts',
+            'master_data/account_edit'                       => 'master_data/accounts',
+            'inventory/batch_detail'                         => 'inventory/batches',
+            'inventory/stock_mutation'                       => 'inventory/stock',
+            'inventory/stock_detail'                         => 'inventory/stock',
+            'reports/journal_detail'                         => 'reports/journals',
+        ];
+
+        if (isset($parentMap[$currentPage]) && $parentMap[$currentPage] === $targetPage) {
+            return true;
+        }
+
+        // Fallback: strip trailing plural 's'
+        $targetSingular = rtrim($targetPage, 's');
+        if ($targetSingular !== $targetPage && (strpos($currentPage, $targetSingular . '_') === 0 || strpos($currentPage, $targetSingular . '/') === 0)) {
+            return true;
+        }
+
+        return false;
     }
 }
 ?>
 <aside class="side sidebar">
     <div style="padding: 4px 6px 12px; border-bottom: 1px solid #f1f2f6; margin-bottom: 6px;">
-        <img src="assets/logo.png" class="slogo" alt="Mayora" onerror="this.style.display='none'">
-        <div class="stitle">
-            <?= $roleCode === 'hr' ? 'Sistem Informasi SDM &amp; Penggajian' : 'Sistem Informasi Akuntansi' ?>
-        </div>
+        <img src="assets/logo.png" class="slogo" alt="MAYORA" onerror="this.onerror=null; this.src='img/logo.png';">
+        <div class="stitle">Sistem Informasi Akuntansi</div>
         <div class="ssub">PT Mayora Indah Tbk.</div>
     </div>
 
@@ -69,7 +179,7 @@ if (!function_exists('isNavActive')) {
                 &bull; Retur &amp; Nota Kredit
             </a>
 
-            <div class="smenu nav-section-title">2. PRODUKSI</div>
+            <div class="smenu nav-section-title">2. PRODUKSI & PPIC</div>
             <a href="index.php?page=production/mps" class="nav-subitem <?= isNavActive($page, 'production/mps') ? 'active on' : '' ?>">
                 &bull; Jadwal Produksi (MPS)
             </a>
@@ -98,7 +208,7 @@ if (!function_exists('isNavActive')) {
                 &bull; Laporan Produksi &amp; HPP
             </a>
 
-            <div class="smenu nav-section-title">3. PENGADAAN &amp; KELUAR</div>
+            <div class="smenu nav-section-title">3. PENGADAAN & KELUAR</div>
             <a href="index.php?page=expenditure_procurement/pr" class="nav-subitem <?= isNavActive($page, 'expenditure_procurement/pr') ? 'active on' : '' ?>">
                 &bull; Permintaan Pembelian (PR)
             </a>
@@ -121,7 +231,7 @@ if (!function_exists('isNavActive')) {
                 &bull; Pelunasan / Bayar Pemasok
             </a>
 
-            <div class="smenu nav-section-title">4. SDM &amp; PENGGAJIAN</div>
+            <div class="smenu nav-section-title">4. SDM & PENGGAJIAN</div>
             <a href="index.php?page=hr_payroll/employees" class="nav-subitem <?= isNavActive($page, 'hr_payroll/employees') ? 'active on' : '' ?>">
                 &bull; Data Karyawan
             </a>
@@ -156,7 +266,7 @@ if (!function_exists('isNavActive')) {
                 &bull; Laporan SDM &amp; Gaji
             </a>
 
-            <div class="smenu nav-section-title">DATA MASTER &amp; AUDIT</div>
+            <div class="smenu nav-section-title">DATA MASTER & AUDIT</div>
             <a href="index.php?page=master_data/items" class="nav-subitem <?= isNavActive($page, 'master_data/items') ? 'active on' : '' ?>">
                 &bull; Barang &amp; Bahan
             </a>
@@ -209,7 +319,7 @@ if (!function_exists('isNavActive')) {
         <!-- ============================================================== -->
         <!-- SIDEBAR ROLE: PURCHASING / PETUGAS PENGADAAN -->
         <!-- ============================================================== -->
-        <?php elseif ($roleCode === 'purchasing' || $roleCode === 'pembelian'): ?>
+        <?php elseif ($roleCode === 'purchasing'): ?>
             <div class="smenu nav-section-title">PENGADAAN</div>
             <a href="index.php?page=expenditure_procurement/pr" class="nav-subitem <?= isNavActive($page, 'expenditure_procurement/pr') ? 'active on' : '' ?>">
                 &bull; PR Disetujui
@@ -222,6 +332,15 @@ if (!function_exists('isNavActive')) {
             </a>
             <a href="index.php?page=expenditure_procurement/returns" class="nav-subitem <?= isNavActive($page, 'expenditure_procurement/returns') ? 'active on' : '' ?>">
                 &bull; Retur &amp; Nota Debit
+            </a>
+            <a href="index.php?page=expenditure_procurement/invoices" class="nav-subitem <?= isNavActive($page, 'expenditure_procurement/invoices') ? 'active on' : '' ?>">
+                &bull; Faktur Pemasok &amp; Utang
+            </a>
+            <a href="index.php?page=expenditure_procurement/payment_requests" class="nav-subitem <?= isNavActive($page, 'expenditure_procurement/payment_requests') ? 'active on' : '' ?>">
+                &bull; Permintaan Pembayaran
+            </a>
+            <a href="index.php?page=expenditure_procurement/payments" class="nav-subitem <?= isNavActive($page, 'expenditure_procurement/payments') ? 'active on' : '' ?>">
+                &bull; Pelunasan Pemasok
             </a>
             <a href="index.php?page=production/mrp" class="nav-subitem <?= isNavActive($page, 'production/mrp') ? 'active on' : '' ?>">
                 &bull; Kebutuhan Material (MRP)
@@ -237,12 +356,15 @@ if (!function_exists('isNavActive')) {
             <a href="index.php?page=inventory/batches" class="nav-subitem <?= isNavActive($page, 'inventory/batches') ? 'active on' : '' ?>">
                 &bull; Monitoring Batch &amp; FEFO
             </a>
+            <a href="index.php?page=inventory/stock" class="nav-subitem <?= isNavActive($page, 'inventory/stock') ? 'active on' : '' ?>">
+                &bull; Saldo &amp; Mutasi Stok
+            </a>
 
         <!-- ============================================================== -->
         <!-- SIDEBAR ROLE: PPIC / PERENCANA PRODUKSI -->
         <!-- ============================================================== -->
-        <?php elseif ($roleCode === 'ppic' || $roleCode === 'produksi'): ?>
-            <div class="smenu nav-section-title">PRODUKSI &amp; PPIC</div>
+        <?php elseif ($roleCode === 'ppic'): ?>
+            <div class="smenu nav-section-title">PRODUKSI & PPIC</div>
             <a href="index.php?page=production/mps" class="nav-subitem <?= isNavActive($page, 'production/mps') ? 'active on' : '' ?>">
                 &bull; Jadwal Produksi (MPS)
             </a>
@@ -264,11 +386,14 @@ if (!function_exists('isNavActive')) {
             <a href="index.php?page=production/outputs" class="nav-subitem <?= isNavActive($page, 'production/outputs') ? 'active on' : '' ?>">
                 &bull; Hasil Produksi &amp; Scrap
             </a>
+            <a href="index.php?page=production/qc_inspections" class="nav-subitem <?= isNavActive($page, 'production/qc_inspections') ? 'active on' : '' ?>">
+                &bull; Pemeriksaan QC
+            </a>
             <a href="index.php?page=production/hpp_summary" class="nav-subitem <?= isNavActive($page, 'production/hpp_summary') ? 'active on' : '' ?>">
                 &bull; Laporan Produksi &amp; HPP
             </a>
 
-            <div class="smenu nav-section-title">DATA MASTER &amp; STOK</div>
+            <div class="smenu nav-section-title">DATA MASTER & STOK</div>
             <a href="index.php?page=master_data/boms" class="nav-subitem <?= isNavActive($page, 'master_data/boms') ? 'active on' : '' ?>">
                 &bull; Resep / Formula BOM
             </a>
@@ -289,7 +414,7 @@ if (!function_exists('isNavActive')) {
         <!-- SIDEBAR ROLE: PENJUALAN / PETUGAS PENJUALAN -->
         <!-- ============================================================== -->
         <?php elseif ($roleCode === 'penjualan'): ?>
-            <div class="smenu nav-section-title">PENERIMAAN &amp; PENJUALAN</div>
+            <div class="smenu nav-section-title">PENERIMAAN & PENJUALAN</div>
             <a href="index.php?page=receiving_sales/sales_orders" class="nav-subitem <?= isNavActive($page, 'receiving_sales/sales_orders') ? 'active on' : '' ?>">
                 &bull; Pesanan &amp; Sales Order
             </a>
@@ -316,12 +441,21 @@ if (!function_exists('isNavActive')) {
             <a href="index.php?page=master_data/items" class="nav-subitem <?= isNavActive($page, 'master_data/items') ? 'active on' : '' ?>">
                 &bull; Katalog Produk Jadi
             </a>
+            <a href="index.php?page=inventory/stock" class="nav-subitem <?= isNavActive($page, 'inventory/stock') ? 'active on' : '' ?>">
+                &bull; Saldo &amp; Mutasi Stok
+            </a>
+            <a href="index.php?page=inventory/batches" class="nav-subitem <?= isNavActive($page, 'inventory/batches') ? 'active on' : '' ?>">
+                &bull; Monitoring Batch &amp; FEFO
+            </a>
+            <a href="index.php?page=inventory/traceability" class="nav-subitem <?= isNavActive($page, 'inventory/traceability') ? 'active on' : '' ?>">
+                &bull; Silsilah Produk (Traceability)
+            </a>
 
         <!-- ============================================================== -->
         <!-- SIDEBAR ROLE: GUDANG / PETUGAS GUDANG -->
         <!-- ============================================================== -->
         <?php elseif ($roleCode === 'gudang'): ?>
-            <div class="smenu nav-section-title">GUDANG &amp; PERSEDIAAN</div>
+            <div class="smenu nav-section-title">GUDANG & PERSEDIAAN</div>
             <a href="index.php?page=inventory/stock" class="nav-subitem <?= isNavActive($page, 'inventory/stock') ? 'active on' : '' ?>">
                 &bull; Saldo &amp; Mutasi Stok
             </a>
@@ -341,6 +475,9 @@ if (!function_exists('isNavActive')) {
             </a>
             <a href="index.php?page=production/material_requisitions" class="nav-subitem <?= isNavActive($page, 'production/material_requisitions') ? 'active on' : '' ?>">
                 &bull; Pengeluaran Bahan (MR)
+            </a>
+            <a href="index.php?page=production/material_issues" class="nav-subitem <?= isNavActive($page, 'production/material_issues') ? 'active on' : '' ?>">
+                &bull; Bukti Pengeluaran Bahan
             </a>
             <a href="index.php?page=expenditure_procurement/returns" class="nav-subitem <?= isNavActive($page, 'expenditure_procurement/returns') ? 'active on' : '' ?>">
                 &bull; Retur Barang Pemasok
@@ -390,7 +527,7 @@ if (!function_exists('isNavActive')) {
         <!-- SIDEBAR ROLE: FINANCE / KEUANGAN & AKUNTANSI -->
         <!-- ============================================================== -->
         <?php elseif ($roleCode === 'finance'): ?>
-            <div class="smenu nav-section-title">KEUANGAN &amp; AKUNTANSI</div>
+            <div class="smenu nav-section-title">KEUANGAN & AKUNTANSI</div>
             <a href="index.php?page=receiving_sales/receivables" class="nav-subitem <?= isNavActive($page, 'receiving_sales/receivables') ? 'active on' : '' ?>">
                 &bull; Piutang &amp; Penagihan
             </a>
@@ -413,7 +550,7 @@ if (!function_exists('isNavActive')) {
                 &bull; Biaya Produksi &amp; HPP
             </a>
 
-            <div class="smenu nav-section-title">SDM &amp; PAYROLL</div>
+            <div class="smenu nav-section-title">SDM & PAYROLL</div>
             <a href="index.php?page=hr_payroll/salary_verification" class="nav-subitem <?= isNavActive($page, 'hr_payroll/salary_verification') ? 'active on' : '' ?>">
                 &bull; Verifikasi Gaji
             </a>
@@ -427,7 +564,7 @@ if (!function_exists('isNavActive')) {
                 &bull; Laporan SDM, Pajak &amp; BPJS
             </a>
 
-            <div class="smenu nav-section-title">BUKU BESAR &amp; LAPORAN</div>
+            <div class="smenu nav-section-title">BUKU BESAR & LAPORAN</div>
             <a href="index.php?page=master_data/accounts" class="nav-subitem <?= isNavActive($page, 'master_data/accounts') ? 'active on' : '' ?>">
                 &bull; Akun Buku Besar
             </a>
@@ -442,7 +579,7 @@ if (!function_exists('isNavActive')) {
         <!-- SIDEBAR ROLE: HR / PAYROLL -->
         <!-- ============================================================== -->
         <?php elseif ($roleCode === 'hr'): ?>
-            <div class="smenu nav-section-title">SDM &amp; PENGGAJIAN</div>
+            <div class="smenu nav-section-title">SDM & PENGGAJIAN</div>
             <a href="index.php?page=hr_payroll/employees" class="nav-subitem <?= isNavActive($page, 'hr_payroll/employees') ? 'active on' : '' ?>">
                 &bull; Data Karyawan
             </a>
@@ -488,7 +625,7 @@ if (!function_exists('isNavActive')) {
         <!-- ============================================================== -->
         <!-- SIDEBAR ROLE: MANAGER / SUPERVISOR OPERASIONAL -->
         <!-- ============================================================== -->
-        <?php elseif ($roleCode === 'manager' || $roleCode === 'manajer'): ?>
+        <?php elseif ($roleCode === 'manager'): ?>
             <div class="smenu nav-section-title">OPERASIONAL UTAMA</div>
             <a href="index.php?page=receiving_sales/sales_orders" class="nav-subitem <?= isNavActive($page, 'receiving_sales/sales_orders') ? 'active on' : '' ?>">
                 &bull; Pesanan &amp; Sales Order
@@ -498,6 +635,9 @@ if (!function_exists('isNavActive')) {
             </a>
             <a href="index.php?page=expenditure_procurement/po" class="nav-subitem <?= isNavActive($page, 'expenditure_procurement/po') ? 'active on' : '' ?>">
                 &bull; Pesanan Pembelian (PO)
+            </a>
+            <a href="index.php?page=production/hpp_summary" class="nav-subitem <?= isNavActive($page, 'production/hpp_summary') ? 'active on' : '' ?>">
+                &bull; Laporan Produksi &amp; HPP
             </a>
 
             <div class="smenu nav-section-title">OTORISASI SDM</div>
@@ -517,7 +657,7 @@ if (!function_exists('isNavActive')) {
                 &bull; Verifikasi Hak Akhir
             </a>
 
-            <div class="smenu nav-section-title">LAPORAN &amp; PENGAWASAN</div>
+            <div class="smenu nav-section-title">LAPORAN & PENGAWASAN</div>
             <a href="index.php?page=hr_payroll/reports" class="nav-subitem <?= isNavActive($page, 'hr_payroll/reports') ? 'active on' : '' ?>">
                 &bull; Laporan SDM &amp; Jurnal
             </a>
