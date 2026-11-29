@@ -6,8 +6,13 @@
 /reference/
 /backups/
 /database/backups/
+*.sql
+*.sql.gz
 /storage/logs/
 /storage/cache/
+/app/config/env.php
+deploy_config.json
+.deploy_config.json
 *.log
 .DS_Store
 Thumbs.db

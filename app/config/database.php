@@ -33,6 +33,19 @@ if (!file_exists($envPath)) {
 }
 loadEnv($envPath);
 
+// Support app/config/env.php if present (useful for shared hostings where dotfiles may be hidden)
+$phpEnvPath = __DIR__ . '/env.php';
+if (file_exists($phpEnvPath)) {
+    $customEnv = require $phpEnvPath;
+    if (is_array($customEnv)) {
+        foreach ($customEnv as $k => $v) {
+            putenv(sprintf('%s=%s', $k, $v));
+            $_ENV[$k] = $v;
+            $_SERVER[$k] = $v;
+        }
+    }
+}
+
 function getDbConnection() {
     static $pdo = null;
 
@@ -53,8 +66,12 @@ function getDbConnection() {
         PDO::ATTR_TIMEOUT            => 5,
     ];
 
-    // Priority connection order
-    $hostsToTry = array_unique([$getHost, '127.0.0.1', 'localhost']);
+    // Determine hosts to attempt based on environment
+    if ($getHost !== '127.0.0.1' && $getHost !== 'localhost' && !empty($getHost)) {
+        $hostsToTry = [$getHost];
+    } else {
+        $hostsToTry = array_unique([$getHost, '127.0.0.1', 'localhost']);
+    }
 
     $lastException = null;
 
@@ -78,6 +95,11 @@ function getDbConnection() {
         $dbname,
         $user
     ));
+
+    $isProduction = (
+        ($_ENV['APP_ENV'] ?? 'development') === 'production' ||
+        (!empty($_SERVER['HTTP_HOST']) && strpos($_SERVER['HTTP_HOST'], 'localhost') === false && strpos($_SERVER['HTTP_HOST'], '127.0.0.1') === false)
+    );
 
     http_response_code(500);
     echo '<!DOCTYPE html>
@@ -103,7 +125,10 @@ function getDbConnection() {
 <body>
     <div class="error-card">
         <h1>⚠️ Koneksi ke Basis Data Gagal</h1>
-        <p>Aplikasi tidak dapat terhubung ke server basis data MySQL/MariaDB. Silakan pastikan server database aktif dan dapat diakses.</p>
+        <p>Aplikasi tidak dapat terhubung ke server basis data MySQL/MariaDB. Silakan periksa konfigurasi database pada berkas <code>.env</code> atau konfigurasi hosting.</p>';
+
+    if (!$isProduction) {
+        echo '
         <div class="diagnostic-box">
             <strong>Detail Galat Teknis (PDOException):</strong><br>
             ' . htmlspecialchars($errMsg, ENT_QUOTES, 'UTF-8') . '
@@ -115,12 +140,19 @@ function getDbConnection() {
             </div>
         </div>
         <div class="instructions">
-            <strong>Petunjuk Pemecahan Masalah (XAMPP):</strong><br>
-            1. Buka <strong>XAMPP Control Panel</strong>.<br>
-            2. Pastikan modul <strong>MySQL</strong> dalam status <strong>Running</strong> (Port 3306).<br>
-            3. Pastikan database <code>' . htmlspecialchars($dbname, ENT_QUOTES, 'UTF-8') . '</code> telah dibuat dan diimpor.<br>
-            4. Periksa pengaturan koneksi pada berkas konfigurasi <code>.env</code> di direktori utama aplikasi.
-        </div>
+            <strong>Petunjuk Pemecahan Masalah:</strong><br>
+            1. Pastikan server MySQL aktif.<br>
+            2. Pastikan database <code>' . htmlspecialchars($dbname, ENT_QUOTES, 'UTF-8') . '</code> telah diimpor.<br>
+            3. Periksa pengaturan koneksi pada berkas <code>.env</code>.
+        </div>';
+    } else {
+        echo '
+        <div class="diagnostic-box">
+            <strong>Status:</strong> Terjadi kendala saat menyambung ke database. Detail galat telah dicatat secara aman di log server.
+        </div>';
+    }
+
+    echo '
         <a href="index.php" class="btn-retry">🔄 Muat Ulang Halaman</a>
     </div>
 </body>

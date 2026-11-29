@@ -1,0 +1,59 @@
+name: CI/CD Pipeline - Deploy to InfinityFree
+
+on:
+  push:
+    branches:
+      - dimas
+      - main
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Run Unit & Lint Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: pdo, pdo_mysql, curl, mbstring, json, ftp
+
+      - name: PHP Syntax Linting
+        run: |
+          find . -type f -name "*.php" -not -path "./vendor/*" -exec php -l {} \;
+
+  deploy:
+    name: Deploy to InfinityFree Hosting
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/dimas' || github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Deploy via FTPS/FTP
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          server-dir: /htdocs/
+          protocol: ftp
+          dangerous-clean-slate: false
+          exclude: |
+            **/.git*
+            **/.git*/**
+            **/node_modules/**
+            **/backups/**
+            **/database/*.sql
+            **/tests/**
+            **/*.md
+            **/.env*
+            **/CLOUDFLARE*
+            **/deploy_config*
+            **/tools/**
